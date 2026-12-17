@@ -130,3 +130,17 @@ def test_identity_cluster_joins_same_person_across_shots():
     assert [0, 2] in res or [0, 3] in res
     assert [1] in res and [4] in res
     assert not any({2, 3} <= set(m) for m in res)
+
+
+def test_identity_cluster_duplicate_detection_merges_only_when_very_similar():
+    import numpy as np
+    from kropssprog.analysis.identity import cluster
+    v = np.zeros(8); v[0] = 1
+    w = np.zeros(8); w[1] = 1
+    same = [{"frames": set(range(10)), "shots": {0}, "desc": v},
+            {"frames": set(range(10)), "shots": {0}, "desc": v}]
+    assert len(cluster(same, 0.5, duplicate=0.9)) == 1
+    assert len(cluster(same, 0.5)) == 2
+    diff = [{"frames": set(range(10)), "shots": {0}, "desc": v},
+            {"frames": set(range(10)), "shots": {0}, "desc": w}]
+    assert len(cluster(diff, 0.5, duplicate=0.9)) == 2

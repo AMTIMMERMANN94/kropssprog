@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer
-from .identity import GENERIC_SAME, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity, cluster, descriptor
+from .identity import GENERIC_SAME, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity, cluster, descriptor
 from .tracker import Tracker
 
 FORMAT_VERSION = 2
@@ -269,7 +269,7 @@ def analyze_video(
         # Saml spor (fx fra forskellige klip), der er den samme person.
         info = [{"frames": {o[0] for o in g}, "shots": {o[4] for o in g},
                  "desc": descriptor([o[5] for o in g if o[5] is not None])} for g in groups]
-        members = (cluster(info, SFACE_SAME) if face_id is not None
+        members = (cluster(info, SFACE_SAME, duplicate=SFACE_DUPLICATE) if face_id is not None
                    else cluster(info, GENERIC_SAME, across_shots_only=True))
         groups = [[o for k in mem for o in groups[k]] for mem in members]
     tracks: dict[int, PersonTrack] = {}

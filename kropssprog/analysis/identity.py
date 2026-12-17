@@ -22,6 +22,7 @@ import numpy as np
 
 # Grænser for gennemsnitlig cosinus-lighed mellem to grupper af spor.
 SFACE_SAME = 0.363       # OpenCVs anbefalede grænse for samme person
+SFACE_DUPLICATE = 0.75   # samtidige spor med så høj lighed er samme person fundet to gange
 GENERIC_SAME = 0.78
 SAME_PERSON = GENERIC_SAME
 
@@ -117,11 +118,13 @@ def descriptor(embs: list[np.ndarray]) -> Optional[np.ndarray]:
 
 
 def cluster(groups: list[dict], threshold: float = SAME_PERSON,
-            across_shots_only: bool = False) -> list[list[int]]:
+            across_shots_only: bool = False, duplicate: Optional[float] = None) -> list[list[int]]:
     """Samler spor til personer (gennemsnitlig kobling).
 
     groups: [{"frames": set[int], "shots": set[int], "desc": np.ndarray | None}]
     across_shots_only: spor fra samme klip samles ikke (bruges med det svage fingeraftryk).
+    duplicate: spor, der er i billedet samtidig, samles alligevel, hvis ligheden er mindst
+        denne værdi (samme person fundet to gange). Kun med ansigtsgenkendelse.
     Returnerer lister af indeks i groups, én liste pr. person.
     """
     clusters = [{"members": [i], "frames": set(g["frames"]), "shots": set(g.get("shots", ())),
@@ -131,11 +134,12 @@ def cluster(groups: list[dict], threshold: float = SAME_PERSON,
     def sim(a, b) -> float:
         if not a["descs"] or not b["descs"]:
             return -1.0
-        if len(a["frames"] & b["frames"]) > 2:      # i billedet samtidig
-            return -1.0
         if across_shots_only and a["shots"] & b["shots"]:
             return -1.0
-        return float(np.mean([da @ db for da in a["descs"] for db in b["descs"]]))
+        s = float(np.mean([da @ db for da in a["descs"] for db in b["descs"]]))
+        if len(a["frames"] & b["frames"]) > 2:      # i billedet samtidig
+            return s if duplicate is not None and s >= duplicate else -1.0
+        return s
 
     while True:
         best, pair = threshold, None

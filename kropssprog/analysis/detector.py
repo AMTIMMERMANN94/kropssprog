@@ -193,6 +193,18 @@ class FrameAnalyzer:
                 dist = np.linalg.norm(nose - f.nose)
                 if dist < max(fw * 0.6, 0.02) and dist < best_d:
                     best, best_d = k, dist
+            if best is None:
+                # Lempeligere anden chance: ansigtet ligger i skelettets hovedområde
+                # (fx små ansigter i totalbilleder). Ellers bliver samme person talt to gange.
+                for k, d in enumerate(dets):
+                    if k in used or d.pose is None:
+                        continue
+                    hb = d.head_box()
+                    cx, cy = (f.bbox[0] + f.bbox[2]) / 2, (f.bbox[1] + f.bbox[3]) / 2
+                    inside = hb[0] <= cx <= hb[2] and hb[1] <= cy <= hb[3]
+                    dist = np.linalg.norm(d.pose.lm[0, :2] - f.nose)
+                    if inside and dist < max(fw * 1.5, 0.04) and dist < best_d:
+                        best, best_d = k, dist
             if best is not None:
                 used.add(best)
                 dets[best].face = f
