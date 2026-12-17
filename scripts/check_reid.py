@@ -14,7 +14,26 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kropssprog import paths  # noqa: E402
+import kropssprog.analysis.pipeline as pipeline  # noqa: E402
 from kropssprog.analysis.pipeline import analyze_video  # noqa: E402
+
+_cluster = pipeline.cluster
+
+
+def _debug_cluster(info, *a, **kw):
+    """Viser ligheden mellem sporene, så grænsen kan justeres."""
+    for i, g in enumerate(info):
+        fr = sorted(g["frames"])
+        print(f"spor {i}: billeder {fr[0]}-{fr[-1]} ({len(fr)})", "fingeraftryk" if g["desc"] is not None else "-")
+    for i, gi in enumerate(info):
+        row = []
+        for gj in info:
+            row.append("  -  " if gi["desc"] is None or gj["desc"] is None else f"{float(gi['desc'] @ gj['desc']):5.2f}")
+        print(f"{i:2d}", " ".join(row))
+    return _cluster(info, *a, **kw)
+
+
+pipeline.cluster = _debug_cluster
 
 
 def make_interview(src: str, out_path: str) -> list[dict]:

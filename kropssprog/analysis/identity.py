@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 
 # Grænser for gennemsnitlig cosinus-lighed mellem to grupper af spor.
-SFACE_SAME = 0.42        # OpenCV angiver 0.363 for samme person; lidt strengere her
+SFACE_SAME = 0.363       # OpenCVs anbefalede grænse for samme person
 GENERIC_SAME = 0.78
 SAME_PERSON = GENERIC_SAME
 
