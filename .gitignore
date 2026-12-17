@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.spec
+.pytest_cache/
+# Videoer og analyser hører ikke hjemme i repoet
+*.mp4
+*.mov
+*.m4v
+*.avi
+*.mkv
+*.task

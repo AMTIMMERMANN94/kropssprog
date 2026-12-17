@@ -1,0 +1,43 @@
+name: Mac-app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14   # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installér
+        run: python -m pip install -r requirements.txt pytest pyinstaller
+      - name: Tests
+        run: QT_QPA_PLATFORM=offscreen python -m pytest -q tests
+      - name: Byg Kropssprog.app
+        run: ./scripts/build_mac_app.sh
+      - name: Selvtest af den byggede app på et rigtigt klip
+        run: |
+          curl -sSfL -o /tmp/testklip.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/head-pose-face-detection-female-and-male.mp4
+          ffmpeg -v error -y -i /tmp/testklip.mp4 -t 20 -c:v libx264 -an /tmp/kort.mp4 || cp /tmp/testklip.mp4 /tmp/kort.mp4
+          QT_QPA_PLATFORM=offscreen dist/Kropssprog.app/Contents/MacOS/Kropssprog --selftest /tmp/kort.mp4
+      - name: Pak som zip
+        run: ditto -c -k --keepParent dist/Kropssprog.app Kropssprog-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kropssprog-mac
+          path: Kropssprog-mac.zip
+      - name: Udgiv som "seneste" version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete seneste --yes --cleanup-tag || true
+          gh release create seneste Kropssprog-mac.zip --prerelease \
+            --title "Kropssprog til Mac (seneste prototype)" \
+            --notes "Automatisk bygget fra ${GITHUB_SHA::7}. Kræver en Mac med Apple Silicon (M1 eller nyere). Se README for hvordan appen åbnes første gang."

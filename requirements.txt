@@ -1,0 +1,6 @@
+mediapipe>=1.2
+opencv-contrib-python>=4.10
+numpy>=1.26
+PySide6>=6.7
+anthropic>=2.0
+keyring>=25

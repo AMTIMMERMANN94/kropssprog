@@ -1,0 +1,273 @@
+"""Gennemløb af et videoklip: måler alle personer billede for billede og gemmer resultatet."""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+import cv2
+import numpy as np
+
+from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer
+from .tracker import Tracker
+
+FORMAT_VERSION = 1
+N_BS = len(BLENDSHAPE_NAMES)
+N_CONTOUR = len(FACE_CONTOUR_IDX)
+
+
+@dataclass
+class PersonTrack:
+    pid: int
+    present: np.ndarray      # (N,) bool
+    bbox: np.ndarray         # (N, 4)
+    has_pose: np.ndarray     # (N,) bool
+    pose: np.ndarray         # (N, 33, 4)
+    world: np.ndarray        # (N, 33, 3)
+    has_face: np.ndarray     # (N,) bool
+    blend: np.ndarray        # (N, 52)
+    head: np.ndarray         # (N, 3)
+    contour: np.ndarray      # (N, K, 2)
+
+    @classmethod
+    def empty(cls, pid: int, n: int) -> "PersonTrack":
+        nan = np.float32(np.nan)
+        return cls(
+            pid=pid,
+            present=np.zeros(n, bool),
+            bbox=np.full((n, 4), nan, np.float32),
+            has_pose=np.zeros(n, bool),
+            pose=np.full((n, 33, 4), nan, np.float32),
+            world=np.full((n, 33, 3), nan, np.float32),
+            has_face=np.zeros(n, bool),
+            blend=np.full((n, N_BS), nan, np.float32),
+            head=np.full((n, 3), nan, np.float32),
+            contour=np.full((n, N_CONTOUR, 2), nan, np.float32),
+        )
+
+    def first_time_index(self) -> int:
+        idx = np.flatnonzero(self.present)
+        return int(idx[0]) if len(idx) else 0
+
+
+@dataclass
+class Analysis:
+    video_path: str
+    width: int
+    height: int
+    video_fps: float
+    duration: float
+    times: np.ndarray                      # (N,) sekunder
+    persons: dict[int, PersonTrack]
+    meta: dict = field(default_factory=dict)   # kategori, kontekst m.m.
+
+    @property
+    def analysis_fps(self) -> float:
+        if len(self.times) < 2:
+            return 1.0
+        return float(1.0 / np.median(np.diff(self.times)))
+
+    def index_at(self, t: float) -> int:
+        if len(self.times) == 0:
+            return 0
+        i = int(np.searchsorted(self.times, t))
+        if i <= 0:
+            return 0
+        if i >= len(self.times):
+            return len(self.times) - 1
+        return i if abs(self.times[i] - t) < abs(self.times[i - 1] - t) else i - 1
+
+    # ---- gem / indlæs -------------------------------------------------
+    def save(self, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        arrays = {"times": self.times}
+        for pid, p in self.persons.items():
+            for name in ("present", "bbox", "has_pose", "pose", "world", "has_face", "blend", "head", "contour"):
+                arrays[f"p{pid}_{name}"] = getattr(p, name)
+        np.savez_compressed(folder / "data.npz", **arrays)
+        info = {
+            "format": FORMAT_VERSION,
+            "video_path": self.video_path,
+            "width": self.width,
+            "height": self.height,
+            "video_fps": self.video_fps,
+            "duration": self.duration,
+            "persons": sorted(self.persons),
+            "meta": self.meta,
+        }
+        (folder / "analyse.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def save_meta(self, folder: Path) -> None:
+        f = folder / "analyse.json"
+        info = json.loads(f.read_text(encoding="utf-8"))
+        info["meta"] = self.meta
+        f.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, folder: Path) -> "Analysis":
+        info = json.loads((folder / "analyse.json").read_text(encoding="utf-8"))
+        if info.get("format") != FORMAT_VERSION:
+            raise ValueError("Analysen er lavet med en ældre version")
+        with np.load(folder / "data.npz", allow_pickle=False) as data:
+            persons = {}
+            for pid in info["persons"]:
+                kw = {name: data[f"p{pid}_{name}"] for name in
+                      ("present", "bbox", "has_pose", "pose", "world", "has_face", "blend", "head", "contour")}
+                persons[pid] = PersonTrack(pid=pid, **kw)
+            times = data["times"]
+        return cls(video_path=info["video_path"], width=info["width"], height=info["height"],
+                   video_fps=info["video_fps"], duration=info["duration"], times=times,
+                   persons=persons, meta=info.get("meta", {}))
+
+
+def _appearance(bgr: np.ndarray, head: np.ndarray) -> np.ndarray:
+    """Farvehistogram af området under hovedet (tøj), til at genkende en person efter et udfald."""
+    h, w = bgr.shape[:2]
+    hw, hh = head[2] - head[0], head[3] - head[1]
+    x0, x1 = int(max(0, (head[0] - hw * 0.3) * w)), int(min(w, (head[2] + hw * 0.3) * w))
+    y0, y1 = int(max(0, (head[3] + hh * 0.1) * h)), int(min(h, (head[3] + hh * 1.5) * h))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return np.zeros(64, np.float32)
+    hsv = cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [8, 8], [0, 180, 0, 256]).flatten()
+    s = hist.sum()
+    return (hist / s).astype(np.float32) if s > 0 else hist.astype(np.float32)
+
+
+def _merge_tracks(observations: dict, fps: float) -> list[list]:
+    """Samler spor, der med stor sandsynlighed er den samme person (fx efter et kort udfald)."""
+    tracks = [sorted(obs, key=lambda o: o[0]) for obs in observations.values() if obs]
+    tracks.sort(key=lambda o: o[0][0])
+    merged: list[list] = []
+    for tr in tracks:
+        start = tr[0][0]
+        head0 = tr[0][2]
+        hist_b = np.mean([o[3] for o in tr[: max(1, int(fps))]], axis=0)
+        best, best_score = None, -1e9
+        for k, m in enumerate(merged):
+            end = m[-1][0]
+            if end >= start:
+                continue
+            gap = (start - end) / fps
+            head1 = m[-1][2]
+            size = max(head1[2] - head1[0], head0[2] - head0[0], 1e-3)
+            c1 = (head1[:2] + head1[2:]) / 2
+            c0 = (head0[:2] + head0[2:]) / 2
+            dist = float(np.linalg.norm(c1 - c0)) / size
+            hist_a = np.mean([o[3] for o in m[-max(1, int(fps)):]], axis=0)
+            sim = 1.0 - 0.5 * float(np.abs(hist_a - hist_b).sum())  # 1 = ens farver
+            ok = (gap <= 3.0 and dist < 1.5) or (gap <= 20.0 and dist < 3.0 and sim > 0.75)
+            if ok:
+                score = sim - 0.2 * dist - 0.02 * gap
+                if score > best_score:
+                    best, best_score = k, score
+        if best is None:
+            merged.append(list(tr))
+        else:
+            merged[best].extend(tr)
+    return merged
+
+
+def video_key(path: Path) -> str:
+    """Nøgle til at genkende et klip, der allerede er analyseret."""
+    st = path.stat()
+    h = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{int(st.st_mtime)}|v{FORMAT_VERSION}".encode())
+    return h.hexdigest()[:16]
+
+
+class Cancelled(Exception):
+    pass
+
+
+def analyze_video(
+    path: Path,
+    pose_model: Path,
+    face_model: Path,
+    target_fps: float = 15.0,
+    max_width: int = 960,
+    progress: Optional[Callable[[float], None]] = None,
+    cancel: Optional[threading.Event] = None,
+    min_track_seconds: float = 0.5,
+) -> Analysis:
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise IOError(f"Kan ikke åbne videoen: {path}")
+    vfps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    if vfps <= 0 or vfps > 240:
+        vfps = 25.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    step = max(1, int(round(vfps / target_fps)))
+    scale = min(1.0, max_width / max(width, 1))
+
+    analyzer = FrameAnalyzer(pose_model, face_model)
+    eff_fps = vfps / step
+    tracker = Tracker(max_gap_frames=int(round(2.0 * eff_fps)))
+    times: list[float] = []
+    observations: dict[int, list[tuple[int, object, np.ndarray, np.ndarray]]] = {}
+    fidx = 0
+    try:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            ok = cap.grab()
+            if not ok:
+                break
+            if fidx % step == 0:
+                ok, bgr = cap.retrieve()
+                if not ok:
+                    break
+                if scale < 1.0:
+                    bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                t = fidx / vfps
+                dets = analyzer(rgb, int(round(t * 1000)))
+                heads = [d.head_box() for d in dets]
+                ids = tracker.update(len(times), heads)
+                for tid, d, hb in zip(ids, dets, heads):
+                    observations.setdefault(tid, []).append((len(times), d, hb, _appearance(bgr, hb)))
+                times.append(t)
+                if progress and total:
+                    progress(min(fidx / total, 0.99))
+            fidx += 1
+    finally:
+        analyzer.close()
+        cap.release()
+
+    n = len(times)
+    groups = _merge_tracks(observations, eff_fps)
+    tracks: dict[int, PersonTrack] = {}
+    for gid, obs in enumerate(groups, start=1):
+        p = tracks[gid] = PersonTrack.empty(gid, n)
+        for i, d, _hb, _hist in obs:
+            if p.present[i]:
+                continue
+            p.present[i] = True
+            p.bbox[i] = d.bbox
+            if d.pose is not None:
+                p.has_pose[i] = True
+                p.pose[i] = d.pose.lm
+                p.world[i] = d.pose.world
+            if d.face is not None:
+                p.has_face[i] = True
+                p.blend[i] = d.face.blend
+                p.head[i] = d.face.head
+                p.contour[i] = d.face.contour
+
+    # Fjern korte spor (støj) og nummerér personerne i den rækkefølge, de dukker op.
+    keep = [p for p in tracks.values() if p.present.sum() >= min_track_seconds * eff_fps]
+    keep.sort(key=lambda p: (p.first_time_index(), -p.present.sum()))
+    persons = {}
+    for new_id, p in enumerate(keep, start=1):
+        p.pid = new_id
+        persons[new_id] = p
+
+    duration = (total / vfps) if total else (times[-1] if times else 0.0)
+    if progress:
+        progress(1.0)
+    return Analysis(video_path=str(path), width=width, height=height, video_fps=float(vfps),
+                    duration=float(duration), times=np.array(times, np.float32), persons=persons)

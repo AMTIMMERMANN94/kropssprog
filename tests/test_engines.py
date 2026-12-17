@@ -1,0 +1,73 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from kropssprog.briefing.engines import EngineError, OllamaEngine, RuleEngine, build_user_prompt
+
+SUMMARY = {"interval": {"fra": "00:00.0", "til": "00:10.0", "sekunder": 10.0},
+           "dækning": {"person_målt_pct": 100, "ansigt_målt_pct": 100, "krop_målt_pct": 0},
+           "hændelser_antal": {}, "hændelser": []}
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    received = {}
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"models": [{"name": "gemma3:4b"}]}).encode())
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeOllama.received = body
+        if body["model"] != "gemma3:4b":
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b'{"error":"model not found"}')
+            return
+        self.send_response(200)
+        self.end_headers()
+        for part in ("Kort ", "sagt."):
+            self.wfile.write((json.dumps({"message": {"content": part}, "done": False}) + "\n").encode())
+        self.wfile.write((json.dumps({"message": {"content": ""}, "done": True}) + "\n").encode())
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def server():
+    srv = HTTPServer(("127.0.0.1", 0), FakeOllama)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+
+
+def test_ollama_streams_and_sends_context(server):
+    eng = OllamaEngine("gemma3:4b", server)
+    out = "".join(eng.stream(SUMMARY, "Kandidat", "interview", "Jobsamtale"))
+    assert out == "Kort sagt."
+    user = FakeOllama.received["messages"][1]["content"]
+    assert "Jobsamtale" in user and "Kandidat" in user and "Interview" in user
+
+
+def test_ollama_lists_models(server):
+    assert OllamaEngine.list_models(server) == ["gemma3:4b"]
+
+
+def test_ollama_missing_model(server):
+    with pytest.raises(EngineError, match="ollama pull"):
+        list(OllamaEngine("findes-ikke", server).stream(SUMMARY, "P", "andet", ""))
+
+
+def test_ollama_not_running():
+    with pytest.raises(EngineError, match="Ollama"):
+        list(OllamaEngine("gemma3:4b", "http://127.0.0.1:9").stream(SUMMARY, "P", "andet", ""))
+
+
+def test_rule_engine_and_prompt():
+    assert "Interval" in "".join(RuleEngine().stream(SUMMARY, "P", "andet", ""))
+    assert "(ingen kontekst angivet)" in build_user_prompt(SUMMARY, "P", "andet", "")

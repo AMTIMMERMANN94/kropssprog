@@ -1,0 +1,55 @@
+"""Start appen:  python -m kropssprog  [videofil]
+
+`--selftest VIDEO` kører en analyse uden vindue og afslutter (bruges til automatisk test af Mac-bygget).
+"""
+import os
+import sys
+from pathlib import Path
+
+
+def selftest(video: str) -> int:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from . import paths
+    from .analysis.features import compute_signals, detect_events
+    from .analysis.pipeline import analyze_video
+    from .analysis.summary import describe_rules, summarize
+    from .ui.main_window import MainWindow
+
+    app = QApplication([sys.argv[0]])
+    win = MainWindow()
+    win.close()
+    models = paths.ensure_models()
+    a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"])
+    print(f"Personer fundet: {len(a.persons)}")
+    for pid, p in a.persons.items():
+        sig = compute_signals(p, a.times, a.width / a.height)
+        s = summarize(sig, detect_events(sig), 0, a.duration)
+        print(f"--- Person {pid} ---")
+        print(describe_rules(s)[:600])
+    del app
+    return 0 if a.persons else 1
+
+
+def main() -> int:
+    if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
+        return selftest(sys.argv[2])
+
+    from PySide6.QtWidgets import QApplication
+
+    from .ui.main_window import MainWindow
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("Kropssprog")
+    app.setOrganizationName("Kropssprog")
+    win = MainWindow()
+    win.show()
+    args = [a for a in sys.argv[1:] if not a.startswith("-psn")]
+    if args and Path(args[0]).is_file():
+        win.load_clip(Path(args[0]))
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
