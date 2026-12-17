@@ -1,0 +1,177 @@
+"""Lyd: transskription (Whisper, lokalt), stemme (lydstyrke, tonehøjde, tempo) og hvem der taler."""
+from __future__ import annotations
+
+import json
+import subprocess
+import warnings
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from .detector import BS_INDEX
+
+SR = 16000
+HOP = 0.1  # sekunder mellem stemmemålinger
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+    speaker: Optional[int] = None      # person-id (gæt ud fra mundbevægelser)
+    speaker_sure: bool = False
+    volume_db: Optional[float] = None
+    pitch_hz: Optional[float] = None
+    pitch_var: Optional[float] = None  # standardafvigelse i halvtoner
+    words_per_min: Optional[float] = None
+
+
+@dataclass
+class AudioResult:
+    language: Optional[str]
+    segments: list[Segment] = field(default_factory=list)
+    t: list[float] = field(default_factory=list)
+    volume_db: list[Optional[float]] = field(default_factory=list)
+    pitch_hz: list[Optional[float]] = field(default_factory=list)
+    note: str = ""
+
+    def save(self, path: Path) -> None:
+        d = asdict(self)
+        path.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> "AudioResult":
+        d = json.loads(path.read_text(encoding="utf-8"))
+        segs = [Segment(**s) for s in d.pop("segments", [])]
+        return cls(segments=segs, **d)
+
+
+def load_audio(video: Path, ffmpeg: str) -> Optional[np.ndarray]:
+    """Lyden som 16 kHz mono float32, eller None hvis klippet ikke har lyd."""
+    cmd = [ffmpeg, "-nostdin", "-v", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", str(SR),
+           "-f", "s16le", "-"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, check=True, timeout=1800).stdout
+    except subprocess.CalledProcessError:
+        return None
+    if len(out) < SR:  # under ½ sekund lyd
+        return None
+    return np.frombuffer(out, np.int16).astype(np.float32) / 32768.0
+
+
+def prosody(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Lydstyrke (dB) og tonehøjde (Hz) for hvert 0,1 s. Tonehøjde er NaN, hvor der ikke er stemme."""
+    win = int(0.04 * SR)
+    hop = int(HOP * SR)
+    n = max(0, (len(audio) - win) // hop + 1)
+    t = np.arange(n) * HOP + 0.02
+    rms = np.array([np.sqrt(np.mean(audio[i * hop:i * hop + win] ** 2) + 1e-12) for i in range(n)])
+    db = 20 * np.log10(rms + 1e-9)
+    f0 = np.full(n, np.nan)
+    if n == 0:
+        return t, db, f0
+    floor = max(np.percentile(db, 30) + 6, -45)
+    lo, hi = SR // 400, SR // 70
+    w = np.hanning(win)
+    for i in np.flatnonzero(db > floor):
+        x = audio[i * hop:i * hop + win] * w
+        x = x - x.mean()
+        spec = np.fft.rfft(x, 2 * win)
+        ac = np.fft.irfft(spec * np.conj(spec))[:win]
+        if ac[0] <= 0:
+            continue
+        ac = ac / ac[0]
+        seg = ac[lo:hi]
+        k = int(np.argmax(seg))
+        if seg[k] > 0.45:
+            f0[i] = SR / (lo + k)
+    return t, db, f0
+
+
+def transcribe(audio: np.ndarray, model_size: str, model_dir: Path,
+               progress: Optional[Callable[[float], None]] = None) -> tuple[list[Segment], Optional[str]]:
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(model_size, device="cpu", compute_type="int8", download_root=str(model_dir))
+    dur = len(audio) / SR
+    segs, info = model.transcribe(audio, vad_filter=True, beam_size=1, condition_on_previous_text=False)
+    out = []
+    for s in segs:
+        text = s.text.strip()
+        if text:
+            out.append(Segment(start=float(s.start), end=float(s.end), text=text))
+        if progress and dur:
+            progress(min(s.end / dur, 1.0))
+    return out, getattr(info, "language", None)
+
+
+def _semitone_std(f0: np.ndarray) -> Optional[float]:
+    f = f0[~np.isnan(f0)]
+    if len(f) < 5:
+        return None
+    st = 12 * np.log2(f / np.median(f))
+    return float(np.std(st))
+
+
+def attach_voice(segments: list[Segment], t: np.ndarray, db: np.ndarray, f0: np.ndarray) -> None:
+    for s in segments:
+        m = (t >= s.start) & (t <= s.end)
+        if m.any():
+            s.volume_db = round(float(np.mean(db[m])), 1)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                p = float(np.nanmedian(f0[m])) if np.any(~np.isnan(f0[m])) else None
+            s.pitch_hz = round(p) if p else None
+            v = _semitone_std(f0[m])
+            s.pitch_var = round(v, 1) if v is not None else None
+        dur = max(s.end - s.start, 0.3)
+        s.words_per_min = round(60 * len(s.text.split()) / dur)
+
+
+def assign_speakers(segments: list[Segment], analysis) -> None:
+    """Gætter hvem der taler ud fra, hvis mund bevæger sig mest i segmentet."""
+    times = analysis.times
+    for s in segments:
+        m = (times >= s.start) & (times <= s.end)
+        if m.sum() < 2:
+            continue
+        scores = {}
+        for pid, p in analysis.persons.items():
+            face = p.has_face & m
+            if face.sum() < max(2, 0.4 * m.sum()):
+                continue
+            jaw = p.blend[face, BS_INDEX["jawOpen"]]
+            lower = p.blend[face, BS_INDEX["mouthLowerDownLeft"]] + p.blend[face, BS_INDEX["mouthLowerDownRight"]]
+            motion = np.mean(np.abs(np.diff(jaw))) + 0.5 * np.mean(np.abs(np.diff(lower))) + 0.3 * np.std(jaw)
+            scores[pid] = float(motion)
+        if not scores:
+            continue
+        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+        best, val = ranked[0]
+        second = ranked[1][1] if len(ranked) > 1 else 0.0
+        if val > 0.012:
+            s.speaker = best
+            s.speaker_sure = len(ranked) == 1 or val > 1.5 * second
+
+
+def analyze_audio(video: Path, analysis, ffmpeg: str, model_size: str, model_dir: Path,
+                  progress: Optional[Callable[[str, float], None]] = None) -> AudioResult:
+    audio = load_audio(video, ffmpeg)
+    if audio is None:
+        return AudioResult(language=None, note="Klippet har ingen lyd.")
+    t, db, f0 = prosody(audio)
+    note = ""
+    try:
+        segs, lang = transcribe(audio, model_size, model_dir,
+                                (lambda f: progress("Skriver talen ned (Whisper)…", f)) if progress else None)
+    except Exception as e:  # noqa: BLE001
+        segs, lang = [], None
+        note = f"Transskription mislykkedes: {e}"
+    attach_voice(segs, t, db, f0)
+    assign_speakers(segs, analysis)
+    rnd = lambda a: [None if (v is None or np.isnan(v)) else round(float(v), 1) for v in a]  # noqa: E731
+    return AudioResult(language=lang, segments=segs, t=[round(float(x), 2) for x in t],
+                       volume_db=rnd(db), pitch_hz=rnd(f0), note=note)

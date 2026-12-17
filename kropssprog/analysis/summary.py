@@ -194,5 +194,67 @@ def describe_rules(summary: dict) -> str:
     ev = summary.get("hændelser", [])
     if ev:
         lines += ["", "**Tidslinje**"] + [f"- {e}" for e in ev[:15]]
-    lines += ["", "_Regelbaseret beskrivelse. Kropssprog er altid flertydigt; læs tolkningerne som hypoteser, ikke konklusioner._"]
+    tale = summary.get("tale")
+    if tale and tale.get("taletid_sek"):
+        parts = ", ".join(f"{k} {v:.0f} s" for k, v in tale["taletid_sek"].items())
+        lines += ["", "**Tale**", f"- Taletid i intervallet: {parts}."]
+        st = tale.get("personens_stemme")
+        if st:
+            a, b = st["interval"], st["hele_klippet"]
+            if a.get("tonehøjde_hz") and b.get("tonehøjde_hz") and a["tonehøjde_hz"] > b["tonehøjde_hz"] * 1.08:
+                lines.append("- Stemmen ligger højere end personens normale leje (ses ofte ved anspændthed eller begejstring).")
+            if a.get("ord_pr_minut") and b.get("ord_pr_minut"):
+                r = a["ord_pr_minut"] / b["ord_pr_minut"]
+                if r > 1.2 or r < 0.8:
+                    lines.append(f"- Taler {'hurtigere' if r > 1 else 'langsommere'} end normalt for personen ({a['ord_pr_minut']:.0f} mod {b['ord_pr_minut']:.0f} ord/min).")
+        for u in tale.get("udskrift", [])[:8]:
+            lines.append(f"- {u}")
+    lines += ["", "*Regelbaseret beskrivelse. Kropssprog er altid flertydigt; læs tolkningerne som hypoteser, ikke konklusioner.*"]
     return "\n".join(lines)
+
+
+def summarize_speech(audio, pid: int, t0: float, t1: float, labels: dict[int, str]) -> dict | None:
+    """Hvad der bliver sagt i intervallet, hvem der (formentlig) siger det, og personens stemme."""
+    if audio is None:
+        return None
+    if not audio.segments:
+        return {"note": audio.note or "Ingen tale fundet i klippet."}
+    segs = [s for s in audio.segments if s.end >= t0 and s.start <= t1]
+
+    def who(s):
+        if s.speaker is None:
+            return "ukendt taler"
+        name = labels.get(s.speaker, f"Person {s.speaker}")
+        return name if s.speaker_sure else f"{name} (usikkert)"
+
+    lines, total = [], 0
+    for s in segs:
+        line = f"{fmt_t(s.start)} {who(s)}: {s.text}"
+        total += len(line)
+        if total > 4000:
+            lines.append("… (resten udeladt)")
+            break
+        lines.append(line)
+    talk: dict[str, float] = {}
+    for s in segs:
+        k = labels.get(s.speaker, f"Person {s.speaker}") if s.speaker is not None else "ukendt"
+        talk[k] = round(talk.get(k, 0.0) + min(s.end, t1) - max(s.start, t0), 1)
+
+    def stats(ss):
+        vals = lambda attr: [getattr(s, attr) for s in ss if getattr(s, attr) is not None]  # noqa: E731
+        avg = lambda xs: round(float(np.mean(xs)), 1) if xs else None  # noqa: E731
+        return {"lydstyrke_db": avg(vals("volume_db")), "tonehøjde_hz": avg(vals("pitch_hz")),
+                "tonevariation_halvtoner": avg(vals("pitch_var")), "ord_pr_minut": avg(vals("words_per_min"))}
+
+    own_all = [s for s in audio.segments if s.speaker == pid]
+    own = [s for s in segs if s.speaker == pid]
+    out = {
+        "sprog": audio.language,
+        "taletid_sek": talk,
+        "udskrift": lines,
+    }
+    if own:
+        out["personens_stemme"] = {"interval": stats(own), "hele_klippet": stats(own_all)}
+    out["note"] = ("Taleren er gættet ud fra mundbevægelser og kan være forkert. "
+                   "Lydstyrke afhænger af mikrofonens placering.")
+    return out

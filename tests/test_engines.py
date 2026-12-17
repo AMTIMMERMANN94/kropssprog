@@ -71,3 +71,21 @@ def test_ollama_not_running():
 def test_rule_engine_and_prompt():
     assert "Interval" in "".join(RuleEngine().stream(SUMMARY, "P", "andet", ""))
     assert "(ingen kontekst angivet)" in build_user_prompt(SUMMARY, "P", "andet", "")
+
+
+def test_ollama_chat_keeps_history(server):
+    from kropssprog.briefing.engines import build_chat_system
+    eng = OllamaEngine("gemma3:4b", server)
+    system = build_chat_system({"klip": "test", "tale": {"udskrift": ["00:01 Person 1: hej"]}})
+    hist = [{"role": "user", "content": "Hvad sker der?"}, {"role": "assistant", "content": "Noget."},
+            {"role": "user", "content": "Og så?"}]
+    assert "".join(eng.chat(system, hist)) == "Kort sagt."
+    msgs = FakeOllama.received["messages"]
+    assert msgs[0]["role"] == "system" and "Person 1: hej" in msgs[0]["content"]
+    assert [m["content"] for m in msgs[1:]] == ["Hvad sker der?", "Noget.", "Og så?"]
+    assert FakeOllama.received["options"]["num_ctx"] >= 8192
+
+
+def test_rule_engine_chat_explains():
+    with pytest.raises(EngineError, match="Ollama"):
+        RuleEngine().chat("", [])

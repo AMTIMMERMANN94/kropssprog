@@ -7,7 +7,17 @@ import sys
 from pathlib import Path
 
 
-def selftest(video: str) -> int:
+def _certs() -> None:
+    # Den pakkede app kender ikke macOS' certifikater; brug certifi til alle HTTPS-forbindelser.
+    try:
+        import certifi
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def selftest(video: str, whisper: str | None = None) -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
@@ -27,6 +37,15 @@ def selftest(video: str) -> int:
         return 1
     a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"])
     print(f"Personer fundet: {len(a.persons)}")
+    if whisper:
+        from .analysis.audio import analyze_audio
+        from .sources import ffmpeg_exe
+        au = analyze_audio(Path(video), a, ffmpeg_exe(), whisper, paths.app_support_dir() / "whisper")
+        print(f"Tale: sprog={au.language} segmenter={len(au.segments)} note={au.note!r}")
+        for seg in au.segments[:5]:
+            print(f"  {seg.start:.1f}-{seg.end:.1f} taler={seg.speaker} {seg.text} ({seg.pitch_hz} Hz, {seg.words_per_min} ord/min)")
+        if not au.segments:
+            return 2
     for pid, p in a.persons.items():
         sig = compute_signals(p, a.times, a.width / a.height)
         s = summarize(sig, detect_events(sig), 0, a.duration)
@@ -37,21 +56,24 @@ def selftest(video: str) -> int:
 
 
 def main() -> int:
+    _certs()
     if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
-        return selftest(sys.argv[2])
+        return selftest(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
 
     from PySide6.QtWidgets import QApplication
 
+    from .ui import theme
     from .ui.main_window import MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName("Kropssprog")
     app.setOrganizationName("Kropssprog")
+    theme.apply(app)
     win = MainWindow()
     win.show()
     args = [a for a in sys.argv[1:] if not a.startswith("-psn")]
-    if args and Path(args[0]).is_file():
-        win.load_clip(Path(args[0]))
+    if args and (Path(args[0]).is_file() or args[0].startswith("http")):
+        win.load_clip(args[0])
     return app.exec()
 
 

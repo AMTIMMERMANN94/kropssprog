@@ -10,6 +10,8 @@ for u in pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_ful
   f=".modeller/$(basename "$u")"
   [ -s "$f" ] || curl -sSfL -o "$f" "https://storage.googleapis.com/mediapipe-models/$u"
 done
+# deno bruges af yt-dlp til YouTube.
+DENO=$(python3 -c "import deno; print(deno.find_deno_bin())")
 python3 -m PyInstaller --noconfirm --clean --windowed --name Kropssprog \
   --osx-bundle-identifier dk.kropssprog.app \
   --collect-all mediapipe \
@@ -17,5 +19,14 @@ python3 -m PyInstaller --noconfirm --clean --windowed --name Kropssprog \
   --add-data ".modeller:models" \
   --collect-submodules keyring \
   --hidden-import keyring.backends.macOS \
+  --collect-all faster_whisper \
+  --collect-all ctranslate2 \
+  --collect-all onnxruntime \
+  --collect-all av \
+  --collect-all tokenizers \
+  --collect-submodules yt_dlp \
+  --collect-all yt_dlp_ejs \
+  --collect-all imageio_ffmpeg \
+  --add-binary "$DENO:bin" \
   scripts/launcher.py
 echo "Færdig: dist/Kropssprog.app"

@@ -56,6 +56,23 @@ class Settings:
     def analysis_fps(self, v: int) -> None:
         self.q.setValue("analysis_fps", int(v))
 
+    @property
+    def analyze_audio(self) -> bool:
+        return str(self.q.value("analyze_audio", "true")).lower() == "true"
+
+    @analyze_audio.setter
+    def analyze_audio(self, v: bool) -> None:
+        self.q.setValue("analyze_audio", "true" if v else "false")
+
+    @property
+    def whisper_model(self) -> str:
+        v = self.q.value("whisper_model", "small")
+        return v if v in ("base", "small", "medium") else "small"
+
+    @whisper_model.setter
+    def whisper_model(self, v: str) -> None:
+        self.q.setValue("whisper_model", v)
+
     # --- API-nøgle i Keychain ---
     def api_key(self) -> str:
         try:

@@ -4,24 +4,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 RULER_H = 24
 LANE_H = 18
 LANE_GAP = 4
-LEFT = 74
+LEFT = 96
 RIGHT = 12
 
-EVENT_COLORS = {
-    "mikroudtryk": QColor("#ff5d73"),
-    "smil": QColor("#ffd166"),
-    "selvberøring": QColor("#06d6a0"),
-    "lukket_holdning": QColor("#8d99ae"),
-    "nik": QColor("#4cc9f0"),
-    "ryst": QColor("#f72585"),
-    "blik": QColor("#b5838d"),
+# Hændelsestyper: farve, form og navn. Formen gør, at typerne kan skelnes uden farver.
+EVENT_STYLES = {
+    "mikroudtryk": (QColor("#ef4444"), "diamond", "Muligt mikroudtryk"),
+    "smil": (QColor("#eab308"), "circle", "Smil"),
+    "selvberøring": (QColor("#10b981"), "square", "Hånd ved ansigt"),
+    "lukket_holdning": (QColor("#64748b"), "bar", "Krydsede arme"),
+    "nik": (QColor("#0ea5e9"), "triangle_up", "Nik"),
+    "ryst": (QColor("#d946ef"), "triangle_down", "Hovedrysten"),
 }
+SPEECH_PID = 0
 
 
 @dataclass
@@ -30,7 +31,9 @@ class Lane:
     label: str
     color: QColor
     runs: list[tuple[float, float]] = field(default_factory=list)
-    events: list[tuple[float, float, str]] = field(default_factory=list)
+    events: list[tuple[float, float, str, str]] = field(default_factory=list)   # (t0, t1, type, tekst)
+    run_colors: list[QColor] | None = None    # bruges af tale-banen (farve pr. taler)
+    run_texts: list[str] | None = None
 
 
 def fmt(sec: float) -> str:
@@ -55,7 +58,9 @@ class TimelineWidget(QWidget):
         self._anchor = 0.0
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFocusPolicy(Qt.NoFocus)
+        self.setFocusPolicy(Qt.NoFocus)  # tastaturet styres fra vinduet: I/O, piletaster og personlisten
+        self.setAccessibleName("Tidslinje")
+        self.setAccessibleDescription("Træk for at markere et interval. Klik på en persons bane for at vælge personen.")
         self._update_height()
 
     # ---------- data ----------
@@ -106,12 +111,11 @@ class TimelineWidget(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        pal = self.palette()
-        bg = pal.window().color()
-        dark = bg.lightness() < 128
-        fg = QColor("#ddd") if dark else QColor("#333")
-        muted = QColor("#777") if dark else QColor("#aaa")
-        p.fillRect(self.rect(), bg.darker(115) if dark else bg.darker(104))
+        from . import theme
+        th = theme.current()
+        fg = QColor(th.text)
+        muted = QColor(th.muted)
+        p.fillRect(self.rect(), QColor(th.surface))
 
         # Lineal
         font = QFont(self.font())
@@ -138,24 +142,24 @@ class TimelineWidget(QWidget):
             f2 = QFont(font)
             f2.setBold(sel)
             p.setFont(f2)
-            p.drawText(QRectF(6, y, LEFT - 10, LANE_H), Qt.AlignVCenter | Qt.AlignLeft, lane.label)
+            fm = QFontMetrics(f2)
+            p.drawText(QRectF(6, y, LEFT - 10, LANE_H), Qt.AlignVCenter | Qt.AlignLeft,
+                       fm.elidedText(lane.label, Qt.ElideRight, LEFT - 12))
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(128, 128, 128, 40))
             p.drawRoundedRect(QRectF(LEFT, y, self.width() - LEFT - RIGHT, LANE_H), 3, 3)
-            c = QColor(lane.color)
-            c.setAlpha(230 if sel else 140)
-            p.setBrush(c)
-            for a, b in lane.runs:
+            for k, (a, b) in enumerate(lane.runs):
+                c = QColor(lane.run_colors[k] if lane.run_colors else lane.color)
+                c.setAlpha(230 if sel or lane.pid == SPEECH_PID else 140)
+                p.setBrush(c)
                 x0, x1 = self._x(a), self._x(b)
                 p.drawRoundedRect(QRectF(x0, y + 3, max(x1 - x0, 2), LANE_H - 6), 2, 2)
             if sel:
-                for a, b, kind in lane.events:
-                    col = EVENT_COLORS.get(kind)
-                    if col is None:
+                for a, b, kind, _txt in lane.events:
+                    style = EVENT_STYLES.get(kind)
+                    if style is None:
                         continue
-                    p.setBrush(col)
-                    x = self._x(a)
-                    p.drawEllipse(QPointF(x, y + LANE_H / 2), 3, 3)
+                    draw_marker(p, style, QPointF(self._x(a), y + LANE_H / 2))
             if sel:
                 p.setPen(QPen(lane.color, 1.5))
                 p.setBrush(Qt.NoBrush)
@@ -207,10 +211,33 @@ class TimelineWidget(QWidget):
         self._drag = "new"
         self._anchor = self._t(x)
 
+    def _tooltip_at(self, x: float, y: float) -> str:
+        lane = self._lane_at(y)
+        if lane is None or self.duration <= 0:
+            return ""
+        t = self._t(x)
+        tol = 4 / max(self.width() - LEFT - RIGHT, 1) * self.duration
+        if lane.pid == self.selected_pid:
+            for a, b, kind, txt in lane.events:
+                if abs(a - t) <= tol and kind in EVENT_STYLES:
+                    return f"{fmt(a)}  {txt}"
+        if lane.run_texts:
+            for (a, b), txt in zip(lane.runs, lane.run_texts):
+                if a - tol <= t <= b + tol:
+                    return f"{fmt(a)}  {txt}"
+        if x < LEFT:
+            return lane.label
+        return ""
+
     def mouseMoveEvent(self, e):
         x = e.position().x()
         if self._drag is None:
             self.setCursor(Qt.SizeHorCursor if self._near_edge(x) and e.position().y() >= RULER_H else Qt.ArrowCursor)
+            tip = self._tooltip_at(x, e.position().y())
+            if tip:
+                QToolTip.showText(e.globalPosition().toPoint(), tip, self)
+            else:
+                QToolTip.hideText()
             return
         t = self._t(x)
         if self._drag == "seek":
@@ -229,7 +256,7 @@ class TimelineWidget(QWidget):
             # Enkelt klik: hop til tidspunktet og vælg personens bane
             self.seekRequested.emit(self._t(x))
             lane = self._lane_at(y)
-            if lane:
+            if lane and lane.pid != SPEECH_PID:
                 self.personClicked.emit(lane.pid)
         elif drag in ("new", "start", "end") and self.sel:
             if self.sel[1] - self.sel[0] < 0.2:
@@ -237,3 +264,48 @@ class TimelineWidget(QWidget):
                 self.update()
             else:
                 self.selectionChanged.emit(*self.sel)
+
+
+def draw_marker(p: QPainter, style, c: QPointF, r: float = 3.5) -> None:
+    color, shape, _ = style
+    p.setPen(QPen(QColor(0, 0, 0, 120), 0.8))
+    p.setBrush(color)
+    x, y = c.x(), c.y()
+    if shape == "circle":
+        p.drawEllipse(c, r, r)
+    elif shape == "square":
+        p.drawRect(QRectF(x - r, y - r, 2 * r, 2 * r))
+    elif shape == "bar":
+        p.drawRect(QRectF(x - r * 0.6, y - r * 1.3, r * 1.2, r * 2.6))
+    elif shape == "diamond":
+        p.drawPolygon([QPointF(x, y - r * 1.3), QPointF(x + r * 1.3, y), QPointF(x, y + r * 1.3), QPointF(x - r * 1.3, y)])
+    elif shape == "triangle_up":
+        p.drawPolygon([QPointF(x, y - r * 1.2), QPointF(x + r * 1.2, y + r), QPointF(x - r * 1.2, y + r)])
+    elif shape == "triangle_down":
+        p.drawPolygon([QPointF(x, y + r * 1.2), QPointF(x + r * 1.2, y - r), QPointF(x - r * 1.2, y - r)])
+
+
+class TimelineLegend(QWidget):
+    """Forklaring af hændelsesmarkørerne med både form, farve og tekst."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(20)
+        self.setAccessibleName("Forklaring til tidslinjen: " + ", ".join(v[2] for v in EVENT_STYLES.values()))
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        fm = p.fontMetrics()
+        x = LEFT
+        from . import theme
+        p.setPen(QColor(theme.current().muted))
+        label = "Vist for valgt person:"
+        p.drawText(QRectF(6, 0, LEFT + 200, self.height()), Qt.AlignVCenter | Qt.AlignLeft, label)
+        x = max(LEFT, 6 + fm.horizontalAdvance(label) + 12)
+        for style in EVENT_STYLES.values():
+            draw_marker(p, style, QPointF(x + 5, self.height() / 2))
+            p.setPen(QColor(theme.current().text))
+            p.drawText(QRectF(x + 14, 0, 200, self.height()), Qt.AlignVCenter | Qt.AlignLeft, style[2])
+            x += 14 + fm.horizontalAdvance(style[2]) + 16
+        p.end()

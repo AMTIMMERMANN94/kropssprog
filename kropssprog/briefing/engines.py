@@ -34,11 +34,13 @@ Regler:
 - Nævn kort, hvis datagrundlaget er tyndt (fx lav målingsdækning, kort interval, hænder ikke synlige).
 - Mikroudtryk og følelseskomposit er automatiske estimater; omtal dem som mulige.
 - Brug konteksten fra brugeren til at gøre tolkningen relevant, men lad den ikke overtrumfe målingerne.
+- Er der en udskrift af talen, så kobl kropssprog og ansigt til det, der bliver sagt på samme tidspunkt (fx et smil der ikke passer til ordene, eller anspændthed når et bestemt emne nævnes). Taleren er gættet og kan være forkert.
 
-Format (markdown, højst ca. 250 ord):
+Format (markdown, højst ca. 300 ord):
 **Kort sagt:** 1-2 sætninger.
 **Krop og gestik:** punkter.
 **Ansigt:** punkter (nævn relevante FACS-koder i parentes).
+**Tale og stemme:** kun hvis der er tale i intervallet.
 **Bemærkelsesværdige øjeblikke:** tidspunkter (mm:ss) med kort forklaring.
 **Forbehold:** én linje."""
 
@@ -58,6 +60,22 @@ def build_user_prompt(summary: dict, person_label: str, category: str, context: 
     )
 
 
+CHAT_SYSTEM = """Du er ekspert i nonverbal kommunikation, kropssprog, ansigtsudtryk (FACS) og samtaleanalyse. Brugeren analyserer et videoklip og stiller spørgsmål om personerne og situationen. Svar på dansk, konkret og kort (typisk 50-200 ord), med tidspunkter (mm:ss) når det er relevant.
+
+Regler:
+- Byg på målingerne og udskriften nedenfor. Sig tydeligt, hvis data ikke kan besvare spørgsmålet.
+- Skeln mellem målt og tolket. Kropssprog afslører ikke løgn eller tanker; påstå aldrig, at nogen lyver.
+- Sammenlign med personens eget niveau i hele klippet.
+- Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert.
+
+DATA OM KLIPPET:
+"""
+
+
+def build_chat_system(clip: dict) -> str:
+    return CHAT_SYSTEM + json.dumps(clip, ensure_ascii=False, indent=1)
+
+
 class EngineError(Exception):
     pass
 
@@ -67,6 +85,13 @@ class RuleEngine:
 
     def stream(self, summary: dict, person_label: str, category: str, context: str) -> Iterator[str]:
         yield describe_rules(summary)
+
+    def chat(self, system: str, history: list[dict]) -> Iterator[str]:
+        raise EngineError("Chat kræver en sprogmodel. Vælg Ollama (gratis) eller Claude under Indstillinger.")
+
+
+def _briefing_messages(summary, person_label, category, context):
+    return SYSTEM_PROMPT, [{"role": "user", "content": build_user_prompt(summary, person_label, category, context)}]
 
 
 class OllamaEngine:
@@ -86,14 +111,15 @@ class OllamaEngine:
             return []
 
     def stream(self, summary: dict, person_label: str, category: str, context: str) -> Iterator[str]:
+        return self.chat(*_briefing_messages(summary, person_label, category, context))
+
+    def chat(self, system: str, history: list[dict]) -> Iterator[str]:
         body = json.dumps({
             "model": self.model,
             "stream": True,
-            "options": {"temperature": 0.3},
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_user_prompt(summary, person_label, category, context)},
-            ],
+            # Større kontekstvindue end Ollamas standard, så målinger og udskrift kan være med.
+            "options": {"temperature": 0.3, "num_ctx": 16384},
+            "messages": [{"role": "system", "content": system}] + history,
         }).encode()
         req = urllib.request.Request(self.host + "/api/chat", data=body,
                                      headers={"Content-Type": "application/json"})
@@ -130,6 +156,9 @@ class ClaudeEngine:
         self.model = model
 
     def stream(self, summary: dict, person_label: str, category: str, context: str) -> Iterator[str]:
+        return self.chat(*_briefing_messages(summary, person_label, category, context))
+
+    def chat(self, system: str, history: list[dict]) -> Iterator[str]:
         import anthropic
 
         client = anthropic.Anthropic(api_key=self.api_key)
@@ -142,8 +171,8 @@ class ClaudeEngine:
                 max_tokens=16000,
                 thinking={"type": "adaptive"},
                 output_config={"effort": "medium"},
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": build_user_prompt(summary, person_label, category, context)}],
+                system=system,
+                messages=history,
             ) as stream:
                 for text in stream.text_stream:
                     yield text

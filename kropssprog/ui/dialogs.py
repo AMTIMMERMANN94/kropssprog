@@ -5,11 +5,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ..briefing.engines import CATEGORIES, OllamaEngine
+from ..sources import is_url
 from .settings import ENGINE_LABELS, ENGINES, Settings
 
 VIDEO_FILTER = "Video (*.mp4 *.mov *.m4v *.avi *.mkv *.webm);;Alle filer (*)"
@@ -21,13 +22,15 @@ class ClipDialog(QDialog):
     def __init__(self, parent=None, path: str = "", category: str = "andet", context: str = "",
                  edit_only: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("Rediger kontekst" if edit_only else "Åbn videoklip")
+        self.setWindowTitle("Rediger kontekst" if edit_only else "Åbn klip")
         self.setMinimumWidth(520)
         form = QFormLayout()
 
         self.path_edit = QLineEdit(path)
-        self.path_edit.setPlaceholderText("Vælg en videofil…")
-        browse = QPushButton("Vælg…")
+        self.path_edit.setPlaceholderText("https://www.youtube.com/watch?v=…")
+        self.path_edit.setAccessibleName("Videofil eller link")
+        self.path_edit.textChanged.connect(lambda _: self.error.hide())
+        browse = QPushButton("Vælg fil…")
         browse.clicked.connect(self._browse)
         row = QHBoxLayout()
         row.addWidget(self.path_edit, 1)
@@ -35,8 +38,18 @@ class ClipDialog(QDialog):
         roww = QWidget()
         roww.setLayout(row)
         row.setContentsMargins(0, 0, 0, 0)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        from . import theme
+        self.error.setStyleSheet(f"color: {'#ff8a80' if theme.current().dark else '#c5221f'};")
+        self.error.hide()
+        hint = QLabel("Indsæt et link til en video (fx YouTube), eller vælg en fil på din Mac.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
         if not edit_only:
-            form.addRow("Videoklip:", roww)
+            form.addRow("Video:", roww)
+            form.addRow("", hint)
+            form.addRow("", self.error)
 
         self.category = QComboBox()
         for key, label in CATEGORIES.items():
@@ -68,14 +81,17 @@ class ClipDialog(QDialog):
             self.path_edit.setText(p)
 
     def _accept(self):
-        if not self.edit_only and not Path(self.path_edit.text()).is_file():
+        src = self.path_edit.text().strip()
+        if not self.edit_only and not (is_url(src) or Path(src).is_file()):
+            self.error.setText("⚠︎ Indsæt et link, der starter med https://, eller vælg en videofil med knappen Vælg fil…"
+                               if src else "⚠︎ Indsæt et link, eller vælg en videofil med knappen Vælg fil…")
+            self.error.show()
             self.path_edit.setFocus()
-            self.path_edit.setStyleSheet("border: 1px solid #d33;")
             return
         self.accept()
 
     def values(self) -> tuple[str, str, str]:
-        return self.path_edit.text(), self.category.currentData(), self.context.toPlainText().strip()
+        return self.path_edit.text().strip(), self.category.currentData(), self.context.toPlainText().strip()
 
 
 class SettingsDialog(QDialog):
@@ -103,7 +119,7 @@ class SettingsDialog(QDialog):
                 f"ollama pull {settings.ollama_model}") if not models else f"{len(models)} model(ler) fundet i Ollama."
         self.ollama_hint = QLabel(hint)
         self.ollama_hint.setWordWrap(True)
-        self.ollama_hint.setStyleSheet("color: #888;")
+        self.ollama_hint.setObjectName("muted")
         form.addRow("", self.ollama_hint)
 
         self.api_key = QLineEdit(settings.api_key())
@@ -118,7 +134,7 @@ class SettingsDialog(QDialog):
         form.addRow("Claude-model:", self.claude_model)
         note = QLabel("Nøglen gemmes i macOS' nøglering. Kun talmålinger sendes til Claude, aldrig video eller billeder.")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #888;")
+        note.setObjectName("muted")
         form.addRow("", note)
 
         self.fps = QSpinBox()
@@ -128,8 +144,21 @@ class SettingsDialog(QDialog):
         form.addRow("Analysetæthed:", self.fps)
         fps_note = QLabel("Højere giver bedre mikroudtryk, men tager længere tid. Gælder nye analyser.")
         fps_note.setWordWrap(True)
-        fps_note.setStyleSheet("color: #888;")
+        fps_note.setObjectName("muted")
         form.addRow("", fps_note)
+
+        self.audio = QCheckBox("Analysér tale og lyd")
+        self.audio.setChecked(settings.analyze_audio)
+        form.addRow("Tale:", self.audio)
+        self.whisper = QComboBox()
+        for key, label in (("base", "Hurtig (base)"), ("small", "Anbefalet (small)"), ("medium", "Mest præcis, langsom (medium)")):
+            self.whisper.addItem(label, key)
+        self.whisper.setCurrentIndex(max(self.whisper.findData(settings.whisper_model), 0))
+        form.addRow("Transskription:", self.whisper)
+        w_note = QLabel("Talen skrives ned lokalt med Whisper. Modellen hentes første gang (150–1500 MB).")
+        w_note.setObjectName("muted")
+        w_note.setWordWrap(True)
+        form.addRow("", w_note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Gem")
@@ -145,6 +174,8 @@ class SettingsDialog(QDialog):
         self.s.ollama_model = self.ollama_model.currentText().strip()
         self.s.claude_model = self.claude_model.currentText().strip()
         self.s.analysis_fps = self.fps.value()
+        self.s.analyze_audio = self.audio.isChecked()
+        self.s.whisper_model = self.whisper.currentData()
         key = self.api_key.text().strip()
         if key != self.s.api_key():
             self.s.set_api_key(key)

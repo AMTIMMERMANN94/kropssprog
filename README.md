@@ -5,8 +5,11 @@ En Mac-app, der analyserer kropssprog og ansigtsudtryk hos personerne i et video
 - Personerne i klippet findes automatisk og følges gennem hele klippet.
 - Kroppen måles med 33 skeletpunkter: arme, hænder, skuldre, læn, rotation og bevægelse.
 - Ansigtet måles med 478 punkter og 52 muskelbevægelser, som oversættes til FACS action units (AU1, AU4, AU12 …), smil med og uden øjenmuskler, blink, blik, hovedbevægelser og mulige mikroudtryk.
-- Nederst er en tidslinje, hvor du markerer et interval. Klikker du på en person, får du en briefing om personens kropssprog i netop det interval.
-- Al videobehandling sker lokalt på din Mac. Videoen forlader aldrig computeren.
+- Tale og lyd: hvad der bliver sagt (lokal transskription med Whisper), hvem der taler, taletempo, stemmeleje og lydstyrke.
+- Nederst er en tidslinje, hvor du markerer et interval. Klikker du på en person, får du en briefing om personens kropssprog og tale i netop det interval.
+- Du kan chatte med sprogmodellen om klippet og stille opfølgende spørgsmål.
+- Du kan åbne en videofil eller indsætte et YouTube-link.
+- Al video- og lydbehandling sker lokalt på din Mac.
 
 > Kropssprog er flertydigt. Appen måler præcist, *hvad* krop og ansigt gør, men *hvad det betyder* er altid en tolkning. Briefingerne er hypoteser, ikke sandheder, og appen kan ikke afsløre løgn eller tanker.
 
@@ -17,7 +20,7 @@ En Mac-app, der analyserer kropssprog og ansigtsudtryk hos personerne i et video
 2. Pak zip-filen ud og flyt **Kropssprog.app** til mappen Programmer.
 3. Første gang: **højreklik på appen → Åbn → Åbn**. Appen er ikke signeret af Apple, så macOS spørger én gang. (Alternativt: Systemindstillinger → Anonymitet og sikkerhed → "Åbn alligevel".)
 
-Første analyse henter de lokale analysemodeller (ca. 13 MB). Derefter virker analysen uden internet.
+Analysemodellerne til krop og ansigt følger med appen. Første gang du analyserer tale, henter appen talemodellen (ca. 250-500 MB alt efter valgt størrelse under Indstillinger). Derefter virker analysen uden internet, undtagen når du åbner et YouTube-link.
 
 ### 2. Gratis AI til briefingerne (anbefalet)
 Briefingerne skrives som standard af en gratis sprogmodel, der kører på din egen Mac via Ollama:
@@ -31,18 +34,20 @@ Briefingerne skrives som standard af en gratis sprogmodel, der kører på din eg
 Uden Ollama laver appen en enklere regelbaseret beskrivelse.
 
 ### 3. Valgfrit: Claude API
-Vil du have de skarpeste briefinger, kan du under **Indstillinger** vælge *Claude API* og indsætte en nøgle fra [console.anthropic.com](https://console.anthropic.com). Nøglen gemmes i macOS' nøglering. Kun talmålingerne sendes til Claude, aldrig video eller billeder. Det koster typisk under 1 kr. pr. briefing.
+Vil du have de skarpeste briefinger, kan du under **Indstillinger** vælge *Claude API* og indsætte en nøgle fra [console.anthropic.com](https://console.anthropic.com). Nøglen gemmes i macOS' nøglering. Kun målingerne og udskriften af talen sendes til Claude, aldrig video, billeder eller lyd. Det koster typisk under 1 kr. pr. briefing.
 
 ## Sådan bruger du den
-1. **Åbn klip** (⌘O): vælg videofil, situation (offentligt rum, interview, forhandling, forskning, andet) og skriv gerne en kort kontekst, fx hvem personerne er, og hvad der sker hvornår. Konteksten bruges af AI'en i tolkningen og kan ændres senere under *Kontekst…*.
-2. Appen analyserer klippet. Det tager typisk ½–1× klippets længde. Resultatet gemmes, så klippet åbner med det samme næste gang.
-3. **Markér et interval**: træk i tidslinjen, eller brug knapperne *Start her (I)* og *Slut her (O)*. Kanterne kan trækkes bagefter.
-4. **Klik på en person** i videoen, i personlisten eller på personens bane i tidslinjen. Briefingen skrives i panelet til højre. Fanen *Målinger* viser de rå tal.
-5. Dobbeltklik på en person i listen for at give personen et navn eller en rolle (fx "Kandidat"). Navnet bruges i briefingen.
+1. **Åbn klip** (⌘O): vælg en videofil eller indsæt et YouTube-link, vælg situation (offentligt rum, interview, forhandling, forskning, andet) og skriv gerne en kort kontekst, fx hvem personerne er, og hvad der sker hvornår. Konteksten bruges af AI'en i tolkningen og kan ændres senere under *Rediger kontekst…*.
+2. Appen henter klippet (ved YouTube-link) og analyserer krop, ansigt og tale. Det tager typisk ½–2× klippets længde. Resultatet gemmes, så klippet åbner med det samme næste gang (se *Seneste klip*).
+3. **Markér et interval**: træk i tidslinjen, eller brug *Markér start (I)* og *Markér slut (O)*. Kanterne kan trækkes bagefter.
+4. **Klik på en person** i videoen, i personlisten eller på personens bane i tidslinjen, og tryk *Lav briefing*. Briefingen skrives i fanen *Briefing*.
+5. Fanen **Chat**: stil spørgsmål om klippet, fx "Virker hun nervøs, da lønnen bliver nævnt?". Svarene bygger på målingerne af krop, ansigt og tale. (Kræver Ollama eller Claude.)
+6. Fanen **Tale** viser udskriften med tid og taler. Klik på en linje for at springe dertil. Fanen **Målinger** viser tallene bag briefingen.
+7. Dobbeltklik på en person i listen for at give personen et navn eller en rolle (fx "Kandidat"). Navnet bruges i briefing og chat.
 
 Genveje: mellemrum = afspil/pause, ← → = et billede frem/tilbage (med Shift: 10 billeder), I/O = start/slut på markering.
 
-I tidslinjen vises den valgte persons hændelser som prikker: rød = muligt mikroudtryk, gul = smil, grøn = hånd ved ansigt, grå = krydsede arme, blå = nik, lyserød = hovedrysten.
+I tidslinjen vises hver persons hændelser som markører med både farve og form, forklaret i signaturen under tidslinjen. Den øverste bane viser, hvornår der tales. Appen følger macOS' lyse eller mørke udseende.
 
 ## Hvad måles
 | Område | Signaler |
@@ -51,6 +56,7 @@ I tidslinjen vises den valgte persons hændelser som prikker: rød = muligt mikr
 | Ansigt | 17 FACS action units, smil med øjenmuskler (Duchenne) vs. socialt smil, skævt smil, følelseskomposit (glæde, overraskelse, frygt, vrede, afsky, tristhed, foragt) |
 | Hoved og blik | blinkfrekvens, blik væk, hoveddrejning, bøjning, hældning, nik, hovedrysten |
 | Mikroudtryk | korte udsving (under ½ sekund) i et følelsesudtryk i forhold til personens eget niveau |
+| Tale og lyd | udskrift, sprog, hvem der taler (gættet ud fra mundbevægelser), taletid, ord pr. minut, stemmeleje og lydstyrke i forhold til personens eget niveau |
 
 Alle værdier sammenlignes med personens eget niveau i hele klippet (baseline), fordi afvigelser fra personens normale adfærd siger mere end absolutte værdier.
 
@@ -59,6 +65,8 @@ Alle værdier sammenlignes med personens eget niveau i hele klippet (baseline), 
 - Ansigtsmålinger er mest pålidelige, når ansigtet er tæt på og vender mod kameraet. Personer langt væk får kun kropsmålinger.
 - Personer, der forlader billedet længe, kan få et nyt nummer, når de kommer tilbage.
 - Læn og rotation måles i forhold til kameraet.
+- Hvem der taler, gættes ud fra mundbevægelser. Taler en person uden for billedet, vises talen uden taler.
+- YouTube ændrer jævnligt sin side. Virker et link ikke, så hent en ny version af appen, eller gem videoen og åbn filen.
 
 ## Udvikling
 Kør fra kildekoden (kræver Python 3.10+): dobbeltklik **Start Kropssprog.command**, eller
@@ -70,7 +78,9 @@ Tests: `pip install pytest && python -m pytest tests`. Byg selv appen på en Mac
 
 Struktur:
 - `kropssprog/analysis/` – måling pr. billede (MediaPipe), tracking, signaler, hændelser og sammenfatning
-- `kropssprog/briefing/` – briefing-motorer (Ollama, Claude, regelbaseret) og prompt
-- `kropssprog/ui/` – vindue, videovisning, tidslinje og dialoger
+- `kropssprog/analysis/audio.py` – lyd, stemme og transskription (faster-whisper)
+- `kropssprog/sources.py` – YouTube-links (yt-dlp)
+- `kropssprog/briefing/` – briefing- og chatmotorer (Ollama, Claude, regelbaseret) og prompts
+- `kropssprog/ui/` – vindue, tema, videovisning, tidslinje og dialoger
 
 Testklip, der er brugt under udviklingen: [Intel IoT DevKit sample videos](https://github.com/intel-iot-devkit/sample-videos) (CC BY 4.0). Analysemodeller: Google MediaPipe Pose Landmarker og Face Landmarker.
