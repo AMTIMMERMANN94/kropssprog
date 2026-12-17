@@ -159,10 +159,14 @@ def assign_speakers(segments: list[Segment], analysis) -> None:
 
 def analyze_audio(video: Path, analysis, ffmpeg: str, model_size: str, model_dir: Path,
                   progress: Optional[Callable[[str, float], None]] = None) -> AudioResult:
+    say = progress or (lambda m, f: None)
+    say("Læser lyden…", 0.0)
     audio = load_audio(video, ffmpeg)
     if audio is None:
         return AudioResult(language=None, note="Klippet har ingen lyd.")
+    say("Måler stemmeleje og lydstyrke…", 0.0)
     t, db, f0 = prosody(audio)
+    say("Indlæser talemodellen (første gang hentes den, det kan tage et par minutter)…", 0.0)
     note = ""
     try:
         segs, lang = transcribe(audio, model_size, model_dir,

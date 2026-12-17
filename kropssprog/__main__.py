@@ -36,11 +36,19 @@ def selftest(video: str, whisper: str | None = None) -> int:
         print("FEJL: modellerne er ikke pakket med i appen")
         return 1
     a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"])
-    print(f"Personer fundet: {len(a.persons)}")
+    print(f"Personer fundet: {len(a.persons)}", flush=True)
     if whisper:
         from .analysis.audio import analyze_audio
         from .sources import ffmpeg_exe
-        au = analyze_audio(Path(video), a, ffmpeg_exe(), whisper, paths.app_support_dir() / "whisper")
+        print("Starter lydanalyse …", flush=True)
+        last = [""]
+
+        def prog(msg: str, f: float) -> None:
+            if msg != last[0]:
+                last[0] = msg
+                print(f"  {msg}", flush=True)
+
+        au = analyze_audio(Path(video), a, ffmpeg_exe(), whisper, paths.app_support_dir() / "whisper", prog)
         print(f"Tale: sprog={au.language} segmenter={len(au.segments)} note={au.note!r}")
         for seg in au.segments[:5]:
             print(f"  {seg.start:.1f}-{seg.end:.1f} taler={seg.speaker} {seg.text} ({seg.pitch_hz} Hz, {seg.words_per_min} ord/min)")
