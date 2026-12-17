@@ -21,6 +21,10 @@ def selftest(video: str) -> int:
     win = MainWindow()
     win.close()
     models = paths.ensure_models()
+    print("Modeller:", {k: str(v) for k, v in models.items()})
+    if getattr(sys, "frozen", False) and paths.bundled_models_dir() is None:
+        print("FEJL: modellerne er ikke pakket med i appen")
+        return 1
     a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"])
     print(f"Personer fundet: {len(a.persons)}")
     for pid, p in a.persons.items():

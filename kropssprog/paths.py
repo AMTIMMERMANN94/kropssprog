@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import ssl
 import sys
 import urllib.request
 from pathlib import Path
@@ -40,14 +41,35 @@ def analyses_dir() -> Path:
     return d
 
 
+def bundled_models_dir() -> Path | None:
+    """Modeller, der er pakket med i Mac-appen (PyInstaller lægger dem i sys._MEIPASS)."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base and (Path(base) / "models").is_dir():
+        return Path(base) / "models"
+    return None
+
+
+def _ssl_context() -> ssl.SSLContext:
+    # Den pakkede app har ikke adgang til macOS' certifikater, så certifi's liste bruges.
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:  # noqa: BLE001
+        return ssl.create_default_context()
+
+
 def ensure_models(progress: Optional[Callable[[str, float], None]] = None) -> dict[str, Path]:
-    """Henter MediaPipe-modellerne første gang (ca. 13 MB i alt)."""
+    """Finder MediaPipe-modellerne: medfølgende i appen, ellers hentes de første gang (ca. 13 MB)."""
     paths: dict[str, Path] = {}
+    bundled = bundled_models_dir()
     for name, url in MODEL_URLS.items():
+        if bundled and (bundled / name).is_file():
+            paths[name] = bundled / name
+            continue
         target = models_dir() / name
         if not target.exists() or target.stat().st_size == 0:
             tmp = target.with_suffix(".download")
-            with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, "wb") as out:
+            with urllib.request.urlopen(url, timeout=60, context=_ssl_context()) as resp, open(tmp, "wb") as out:
                 total = int(resp.headers.get("Content-Length") or 0)
                 done = 0
                 while True:
