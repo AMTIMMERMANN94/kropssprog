@@ -72,8 +72,55 @@ DATA OM KLIPPET:
 """
 
 
-def build_chat_system(clip: dict) -> str:
-    return CHAT_SYSTEM + json.dumps(clip, ensure_ascii=False, indent=1)
+def _dump(d: dict) -> str:
+    return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+
+
+def fit_clip_data(clip: dict, max_chars: int) -> dict:
+    """Skærer klipdata ned, til de kan være i sprogmodellens hukommelse (kontekst)."""
+    import copy
+
+    d = copy.deepcopy(clip)
+    persons: dict = d.get("personer_i_intervallet") or {}
+    chosen = d.get("valgt_person")
+
+    def others():
+        return [k for k in persons if k != chosen]
+
+    def cut_events(n, who):
+        for k in who:
+            if isinstance(persons[k].get("hændelser"), list):
+                persons[k]["hændelser"] = persons[k]["hændelser"][:n]
+
+    def cov(k):
+        return (persons[k].get("dækning") or {}).get("person_målt_pct", 0) or 0
+
+    steps = [
+        lambda: cut_events(12, list(persons)),
+        lambda: [persons.pop(k) for k in sorted(others(), key=cov)[:-4]],
+        lambda: cut_events(0, others()),
+        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:2000]),
+        lambda: [persons[k].get("ansigt", {}).pop("action_units (kun aktive)", None) for k in others()],
+        lambda: [persons.pop(k) for k in sorted(others(), key=cov)[:-2]],
+        lambda: cut_events(5, list(persons)),
+        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:800]),
+    ]
+    for step in steps:
+        if len(_dump(d)) <= max_chars:
+            break
+        step()
+    if len(persons) < len(clip.get("personer_i_intervallet") or {}):
+        d["note"] = "Nogle personer og detaljer er udeladt for at holde beskeden kort."
+    return d
+
+
+def build_chat_system(clip: dict, max_chars: int = 200_000) -> str:
+    return CHAT_SYSTEM + _dump(fit_clip_data(clip, max_chars))
+
+
+# Lokale modeller har begrænset hukommelse: hold data og samtale korte.
+OLLAMA_CLIP_CHARS = 8_000
+OLLAMA_HISTORY_MESSAGES = 8
 
 
 class EngineError(Exception):
@@ -119,7 +166,7 @@ class OllamaEngine:
             "stream": True,
             # Større kontekstvindue end Ollamas standard, så målinger og udskrift kan være med.
             "options": {"temperature": 0.3, "num_ctx": 16384},
-            "messages": [{"role": "system", "content": system}] + history,
+            "messages": [{"role": "system", "content": system}] + history[-OLLAMA_HISTORY_MESSAGES:],
         }).encode()
         req = urllib.request.Request(self.host + "/api/chat", data=body,
                                      headers={"Content-Type": "application/json"})
@@ -129,6 +176,9 @@ class OllamaEngine:
             detail = e.read().decode(errors="ignore")
             if e.code == 404:
                 raise EngineError(f"Modellen '{self.model}' er ikke hentet i Ollama. Kør i Terminal: ollama pull {self.model}") from e
+            if "context length" in detail:
+                raise EngineError("Beskeden er for lang til sprogmodellens hukommelse. Markér et kortere interval, "
+                                  "start en ny samtale, eller skru 'Context length' op i Ollamas indstillinger.") from e
             raise EngineError(f"Ollama svarede med fejl {e.code}: {detail[:200]}") from e
         except (urllib.error.URLError, OSError) as e:
             raise EngineError("Kan ikke få forbindelse til Ollama. Er programmet Ollama startet? (Hent det på ollama.com)") from e

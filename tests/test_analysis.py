@@ -107,3 +107,26 @@ def test_real_video():
     m = paths.ensure_models()
     a = analyze_video(Path(os.environ["KROPSSPROG_TESTVIDEO"]), m["pose_landmarker_full.task"], m["face_landmarker.task"])
     assert a.persons
+
+
+def test_identity_cluster_joins_same_person_across_shots():
+    import numpy as np
+    from kropssprog.analysis.identity import cluster
+    rng = np.random.default_rng(0)
+    a, b = rng.normal(size=128), rng.normal(size=128)
+
+    def d(v):
+        v = v + rng.normal(scale=0.3, size=128)
+        return v / np.linalg.norm(v)
+
+    groups = [
+        {"frames": set(range(0, 10)), "shots": {0}, "desc": d(a)},
+        {"frames": set(range(10, 20)), "shots": {1}, "desc": d(b)},
+        {"frames": set(range(20, 30)), "shots": {2}, "desc": d(a)},
+        {"frames": set(range(20, 30)), "shots": {2}, "desc": d(a)},   # samtidig: anden person
+        {"frames": set(range(30, 40)), "shots": {3}, "desc": None},
+    ]
+    res = sorted(sorted(m) for m in cluster(groups, 0.6))
+    assert [0, 2] in res or [0, 3] in res
+    assert [1] in res and [4] in res
+    assert not any({2, 3} <= set(m) for m in res)

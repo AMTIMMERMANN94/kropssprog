@@ -58,6 +58,7 @@ class FaceObs:
     head: np.ndarray            # yaw, pitch, roll (geometriske mål, se head_pose)
     contour: np.ndarray         # (K, 2) normaliserede punkter til visning
     nose: np.ndarray            # (2,)
+    kp5: Optional[np.ndarray] = None   # (5, 2) øjne, næse, mundvige til ansigtsgenkendelse
 
 
 @dataclass
@@ -175,6 +176,8 @@ class FrameAnalyzer:
                 head=head_pose(pts, aspect),
                 contour=pts[FACE_CONTOUR_IDX, :2].copy(),
                 nose=pts[NOSE_TIP, :2].copy(),
+                kp5=np.stack([pts[[33, 133], :2].mean(0), pts[[362, 263], :2].mean(0),
+                              pts[NOSE_TIP, :2], pts[61, :2], pts[291, :2]]).astype(np.float32),
             ))
 
         # Knyt ansigter til skeletter: ansigtets næse skal ligge tæt på skelettets næse.

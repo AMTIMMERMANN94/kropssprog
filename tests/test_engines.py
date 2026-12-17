@@ -89,3 +89,17 @@ def test_ollama_chat_keeps_history(server):
 def test_rule_engine_chat_explains():
     with pytest.raises(EngineError, match="Ollama"):
         RuleEngine().chat("", [])
+
+
+def test_fit_clip_data_shrinks_to_budget():
+    from kropssprog.briefing.engines import build_chat_system, fit_clip_data
+    ev = [{"t": f"00:{i:02d}", "tekst": "muligt mikroudtryk: vrede"} for i in range(25)]
+    persons = {f"Person {i}": {"dækning": {"person_målt_pct": i}, "krop": {"x": 1},
+                               "ansigt": {"action_units (kun aktive)": {f"AU{j}": j for j in range(15)}},
+                               "hændelser": list(ev)} for i in range(1, 15)}
+    clip = {"valgt_person": "Person 3", "personer_i_intervallet": persons,
+            "tale": {"udskrift": "ord " * 2000}}
+    small = fit_clip_data(clip, 8000)
+    assert "Person 3" in small["personer_i_intervallet"]
+    assert len(build_chat_system(clip, 8000)) < 12000
+    assert len(clip["personer_i_intervallet"]) == 14  # originalen er uændret

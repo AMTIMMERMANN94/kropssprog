@@ -24,7 +24,8 @@ from ..analysis.audio import AudioResult, analyze_audio
 from ..analysis.features import compute_signals, detect_events
 from ..analysis.pipeline import Analysis, Cancelled, analyze_video, video_key
 from ..analysis.summary import describe_rules, fmt_t, summarize, summarize_speech
-from ..briefing.engines import CATEGORIES, ClaudeEngine, EngineError, OllamaEngine, RuleEngine, build_chat_system
+from ..briefing.engines import (CATEGORIES, OLLAMA_CLIP_CHARS, ClaudeEngine, EngineError, OllamaEngine,
+                                RuleEngine, build_chat_system)
 from ..sources import DownloadError, download_video, ffmpeg_exe, is_url, url_key
 from . import theme
 from .dialogs import ClipDialog, SettingsDialog
@@ -85,7 +86,9 @@ class AnalysisWorker(QObject):
                 models = paths.ensure_models(lambda n, f: self._report(f))
                 self._set_stage("Analyserer kropssprog og ansigtsudtryk…")
                 a = analyze_video(video, models["pose_landmarker_full.task"], models["face_landmarker.task"],
-                                  target_fps=self.fps, cancel=self.cancel, progress=self._report)
+                                  target_fps=self.fps, cancel=self.cancel, progress=self._report,
+                                  embed_model=models["mobilenet_v3_large.tflite"],
+                                  face_id_model=models.get(paths.FACE_ID_MODEL))
                 a.meta["titel"] = title or video.name
                 a.meta["kilde"] = self.source
             audio = None
@@ -1036,7 +1039,8 @@ class MainWindow(QMainWindow):
             engine = self._engine()
             if isinstance(engine, RuleEngine):
                 engine.chat("", [])
-            system = build_chat_system(self._clip_data())
+            budget = OLLAMA_CLIP_CHARS if isinstance(engine, OllamaEngine) else 200_000
+            system = build_chat_system(self._clip_data(), budget)
         except EngineError as e:
             self._render_chat()
             self.chat_view.append(f"⚠︎ {e}")

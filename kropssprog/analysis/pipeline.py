@@ -12,9 +12,10 @@ import cv2
 import numpy as np
 
 from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer
+from .identity import GENERIC_SAME, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity, cluster, descriptor
 from .tracker import Tracker
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 N_BS = len(BLENDSHAPE_NAMES)
 N_CONTOUR = len(FACE_CONTOUR_IDX)
 
@@ -149,7 +150,7 @@ def _merge_tracks(observations: dict, fps: float) -> list[list]:
         best, best_score = None, -1e9
         for k, m in enumerate(merged):
             end = m[-1][0]
-            if end >= start:
+            if end >= start or m[-1][4] != tr[0][4]:   # kun inden for samme klip
                 continue
             gap = (start - end) / fps
             head1 = m[-1][2]
@@ -191,6 +192,8 @@ def analyze_video(
     progress: Optional[Callable[[float], None]] = None,
     cancel: Optional[threading.Event] = None,
     min_track_seconds: float = 0.5,
+    embed_model: Optional[Path] = None,
+    face_id_model: Optional[Path] = None,
 ) -> Analysis:
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
@@ -205,10 +208,16 @@ def analyze_video(
     scale = min(1.0, max_width / max(width, 1))
 
     analyzer = FrameAnalyzer(pose_model, face_model)
+    # Genkendelse: SFace hvis den findes, ellers det generelle fingeraftryk.
+    face_id = FaceIdentity(face_id_model) if face_id_model and Path(face_id_model).is_file() else None
+    embedder = FaceEmbedder(embed_model) if (embed_model and face_id is None) else None
     eff_fps = vfps / step
     tracker = Tracker(max_gap_frames=int(round(2.0 * eff_fps)))
+    cuts = CutDetector()
+    shot = 0
+    embed_every = max(1, int(round(eff_fps / 3)))     # ca. 3 fingeraftryk pr. sekund pr. person
     times: list[float] = []
-    observations: dict[int, list[tuple[int, object, np.ndarray, np.ndarray]]] = {}
+    observations: dict[int, list[tuple]] = {}
     fidx = 0
     try:
         while True:
@@ -223,27 +232,50 @@ def analyze_video(
                     break
                 if scale < 1.0:
                     bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                if cuts(bgr):
+                    # Nyt klip: personerne kan ikke følges på placering hen over skiftet.
+                    shot += 1
+                    nxt = tracker.next_id
+                    tracker = Tracker(max_gap_frames=tracker.max_gap)
+                    tracker.next_id = nxt
                 rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                 t = fidx / vfps
                 dets = analyzer(rgb, int(round(t * 1000)))
                 heads = [d.head_box() for d in dets]
                 ids = tracker.update(len(times), heads)
                 for tid, d, hb in zip(ids, dets, heads):
-                    observations.setdefault(tid, []).append((len(times), d, hb, _appearance(bgr, hb)))
+                    obs = observations.setdefault(tid, [])
+                    emb = None
+                    if len(obs) % embed_every == 0:
+                        if face_id is not None:
+                            emb = face_id(bgr, d.face)
+                        elif embedder is not None:
+                            # Ansigtet når det er fundet, ellers hovedet ud fra skelettet (fx ved bøjet hoved).
+                            emb = embedder(bgr, d.face.bbox) if d.face is not None else embedder(bgr, hb, 1.3)
+                    obs.append((len(times), d, hb, _appearance(bgr, hb), shot, emb))
                 times.append(t)
                 if progress and total:
                     progress(min(fidx / total, 0.99))
             fidx += 1
     finally:
         analyzer.close()
+        if embedder is not None:
+            embedder.close()
         cap.release()
 
     n = len(times)
     groups = _merge_tracks(observations, eff_fps)
+    if face_id is not None or embedder is not None:
+        # Saml spor (fx fra forskellige klip), der er den samme person.
+        info = [{"frames": {o[0] for o in g}, "shots": {o[4] for o in g},
+                 "desc": descriptor([o[5] for o in g if o[5] is not None])} for g in groups]
+        members = (cluster(info, SFACE_SAME) if face_id is not None
+                   else cluster(info, GENERIC_SAME, across_shots_only=True))
+        groups = [[o for k in mem for o in groups[k]] for mem in members]
     tracks: dict[int, PersonTrack] = {}
     for gid, obs in enumerate(groups, start=1):
         p = tracks[gid] = PersonTrack.empty(gid, n)
-        for i, d, _hb, _hist in obs:
+        for i, d, *_ in obs:
             if p.present[i]:
                 continue
             p.present[i] = True

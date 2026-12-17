@@ -6,10 +6,15 @@ python3 -m pip install -r requirements.txt pyinstaller
 # Analysemodellerne pakkes med, så appen virker uden at hente noget.
 mkdir -p .modeller
 for u in pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task \
-         face_landmarker/face_landmarker/float16/latest/face_landmarker.task; do
+         face_landmarker/face_landmarker/float16/latest/face_landmarker.task \
+         image_embedder/mobilenet_v3_large/float32/latest/mobilenet_v3_large.tflite; do
   f=".modeller/$(basename "$u")"
   [ -s "$f" ] || curl -sSfL -o "$f" "https://storage.googleapis.com/mediapipe-models/$u"
 done
+# Ansigtsgenkendelse (SFace, OpenCV Zoo, Apache 2.0), kontrolleret med checksum.
+SF=.modeller/face_recognition_sface_2021dec.onnx
+[ -s "$SF" ] || curl -sSfL -o "$SF" https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  $SF" | shasum -a 256 -c
 # deno bruges af yt-dlp til YouTube.
 DENO=$(python3 -c "import deno; print(deno.find_deno_bin())")
 python3 -m PyInstaller --noconfirm --clean --windowed --name Kropssprog \

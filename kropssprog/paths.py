@@ -13,7 +13,15 @@ APP_NAME = "Kropssprog"
 MODEL_URLS = {
     "pose_landmarker_full.task": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
     "face_landmarker.task": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
+    "mobilenet_v3_large.tflite": "https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_large/float32/latest/mobilenet_v3_large.tflite",
 }
+
+# Ansigtsgenkendelse (OpenCV Zoo, Apache 2.0). Følger med Mac-appen; mangler den,
+# bruges et svagere fingeraftryk i stedet, så den er ikke påkrævet.
+FACE_ID_MODEL = "face_recognition_sface_2021dec.onnx"
+FACE_ID_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/"
+               "face_recognition_sface_2021dec.onnx")
+FACE_ID_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
 
 
 def app_support_dir() -> Path:
@@ -82,4 +90,30 @@ def ensure_models(progress: Optional[Callable[[str, float], None]] = None) -> di
                         progress(name, done / total)
             tmp.replace(target)
         paths[name] = target
+    fid = face_id_model()
+    if fid is not None:
+        paths[FACE_ID_MODEL] = fid
     return paths
+
+
+def face_id_model() -> Optional[Path]:
+    """SFace-modellen: medfølgende, allerede hentet, eller hentes nu. None hvis den ikke kan skaffes."""
+    import hashlib
+
+    bundled = bundled_models_dir()
+    if bundled and (bundled / FACE_ID_MODEL).is_file():
+        return bundled / FACE_ID_MODEL
+    target = models_dir() / FACE_ID_MODEL
+    if target.is_file():
+        return target
+    try:
+        with urllib.request.urlopen(FACE_ID_URL, timeout=60, context=_ssl_context()) as resp:
+            data = resp.read()
+        if hashlib.sha256(data).hexdigest() != FACE_ID_SHA256:
+            return None
+        tmp = target.with_suffix(".download")
+        tmp.write_bytes(data)
+        tmp.replace(target)
+        return target
+    except Exception:  # noqa: BLE001 - genkendelse er valgfri
+        return None

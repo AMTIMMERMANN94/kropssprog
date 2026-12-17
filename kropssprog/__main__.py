@@ -35,7 +35,13 @@ def selftest(video: str, whisper: str | None = None) -> int:
     if getattr(sys, "frozen", False) and paths.bundled_models_dir() is None:
         print("FEJL: modellerne er ikke pakket med i appen")
         return 1
-    a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"])
+    if getattr(sys, "frozen", False) and not models.get(paths.FACE_ID_MODEL):
+        print("FEJL: ansigtsgenkendelsen (SFace) er ikke pakket med i appen")
+        return 1
+    a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"],
+                      embed_model=models["mobilenet_v3_large.tflite"],
+                      face_id_model=models.get(paths.FACE_ID_MODEL))
+    print("Ansigtsgenkendelse:", "SFace" if models.get(paths.FACE_ID_MODEL) else "generel", flush=True)
     print(f"Personer fundet: {len(a.persons)}", flush=True)
     if whisper:
         from .analysis.audio import analyze_audio

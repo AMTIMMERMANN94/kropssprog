@@ -27,6 +27,11 @@ jobs:
           curl -sSfL -o /tmp/testklip.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/head-pose-face-detection-female-and-male.mp4
           ffmpeg -v error -y -i /tmp/testklip.mp4 -t 20 -c:v libx264 -an /tmp/kort.mp4 || cp /tmp/testklip.mp4 /tmp/kort.mp4
           QT_QPA_PLATFORM=offscreen dist/Kropssprog.app/Contents/MacOS/Kropssprog --selftest /tmp/kort.mp4
+      - name: Test genkendelse af personer på tværs af klipskift
+        timeout-minutes: 15
+        run: |
+          curl -sSfL -o /tmp/gaaende.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/face-demographics-walking-and-pause.mp4
+          PYTHONUNBUFFERED=1 python scripts/check_reid.py /tmp/testklip.mp4 /tmp/gaaende.mp4
       - name: Lav testklip med tale
         run: |
           say -v Daniel "Hello, my name is Daniel and I am testing the speech recognition." -o /tmp/tale.aiff
