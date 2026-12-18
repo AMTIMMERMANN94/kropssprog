@@ -65,25 +65,39 @@ def segment_embedding(audio: np.ndarray, start: float, end: float, pitch: Option
     return np.concatenate([feat, [p]])
 
 
-def _cluster(X: np.ndarray, k: int) -> np.ndarray:
-    """Gennemsnitlig kobling på cosinus-afstand. Returnerer gruppe-nummer pr. række."""
+def _cluster_all(X: np.ndarray, ks) -> dict[int, np.ndarray]:
+    """Gennemsnitlig kobling på cosinus-lighed, kørt én gang. Returnerer gruppe-nummer pr. række for hvert k."""
     n = len(X)
-    labels = np.arange(n)
-    groups = {i: [i] for i in range(n)}
     S = X @ X.T
-    while len(groups) > k:
-        keys = list(groups)
-        best, pair = -9.0, None
-        for i in range(len(keys)):
-            for j in range(i + 1, len(keys)):
-                s = float(np.mean(S[np.ix_(groups[keys[i]], groups[keys[j]])]))
-                if s > best:
-                    best, pair = s, (keys[i], keys[j])
-        a, b = pair
-        groups[a] += groups.pop(b)
-    for g, (_, members) in enumerate(groups.items()):
-        labels[members] = g
-    return labels
+    np.fill_diagonal(S, -np.inf)
+    size = np.ones(n)
+    alive = np.ones(n, bool)
+    member = np.arange(n)
+    want = sorted({k for k in ks if 1 <= k < n}, reverse=True)
+    out: dict[int, np.ndarray] = {}
+    count = n
+    for k in want:
+        while count > k:
+            flat = int(np.argmax(S))
+            i, j = divmod(flat, n)
+            # Lance-Williams for gennemsnitlig kobling
+            new = (size[i] * S[i] + size[j] * S[j]) / (size[i] + size[j])
+            S[i, :] = new
+            S[:, i] = new
+            S[i, i] = -np.inf
+            S[j, :] = -np.inf
+            S[:, j] = -np.inf
+            size[i] += size[j]
+            alive[j] = False
+            member[member == j] = i
+            count -= 1
+        _, lab = np.unique(member, return_inverse=True)
+        out[k] = lab
+    return out
+
+
+def _cluster(X: np.ndarray, k: int) -> np.ndarray:
+    return _cluster_all(X, [k])[k]
 
 
 def _silhouette(X: np.ndarray, labels: np.ndarray) -> float:
@@ -101,6 +115,10 @@ def _silhouette(X: np.ndarray, labels: np.ndarray) -> float:
     return float(np.mean(sil))
 
 
+# Kræv tydelig adskillelse, så én stemme ikke deles i to.
+MIN_SILHOUETTE = 0.2
+
+
 def voice_groups(embs: list[np.ndarray], max_speakers: int = 4) -> Optional[np.ndarray]:
     """Grupperer stemmer. None hvis der er for få segmenter."""
     X = np.array(embs, float)
@@ -112,9 +130,9 @@ def voice_groups(embs: list[np.ndarray], max_speakers: int = 4) -> Optional[np.n
     X = (X - X.mean(0)) / (X.std(0) + 1e-6)
     X[:, -1] *= 2.0                                    # tonehøjden er et stærkt kendetegn
     X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9
-    best_k, best_s, best_lab = 1, 0.12, np.zeros(len(X), int)
-    for k in range(2, min(max_speakers, len(X) - 1) + 1):
-        lab = _cluster(X, k)
+    best_k, best_s, best_lab = 1, MIN_SILHOUETTE, np.zeros(len(X), int)
+    all_labels = _cluster_all(X, range(2, min(max_speakers, len(X) - 1) + 1))
+    for k, lab in all_labels.items():
         s = _silhouette(X, lab)
         if s > best_s:
             best_k, best_s, best_lab = k, s, lab
@@ -144,13 +162,20 @@ def refine_speakers(segments, audio: np.ndarray, visible: dict[int, np.ndarray],
         if s.speaker is not None:
             votes.setdefault(int(g), {}).setdefault(s.speaker, 0.0)
             votes[int(g)][s.speaker] += 2.0 if s.speaker_sure else 1.0
+    # Én person pr. stemmegruppe og én stemmegruppe pr. person: de stærkeste par vælges først.
     owner: dict[int, tuple[int, bool]] = {}
+    taken: set[int] = set()
+    pairs = []
     for g, v in votes.items():
-        ranked = sorted(v.items(), key=lambda kv: -kv[1])
         total = sum(v.values())
-        pid, w = ranked[0]
-        if w >= 2 and w / total >= 0.6:
-            owner[g] = (pid, w >= 4 and w / total >= 0.75)
+        for pid, w in v.items():
+            pairs.append((w, w / total, g, pid))
+    for w, share, g, pid in sorted(pairs, reverse=True):
+        if g in owner or pid in taken:
+            continue
+        if w >= 2 and share >= 0.6:
+            owner[g] = (pid, w >= 4 and share >= 0.75)
+            taken.add(pid)
     for i, g in zip(idx, labels):
         s = segments[i]
         if int(g) not in owner:
@@ -159,12 +184,10 @@ def refine_speakers(segments, audio: np.ndarray, visible: dict[int, np.ndarray],
         if s.speaker == pid:
             s.speaker_sure = s.speaker_sure or strong
             continue
-        # Stemmen tilhører en anden person end munden pegede på. Er munden-gættet sikkert, og er
-        # stemmegruppens person slet ikke i billedet, beholdes det; ellers følges stemmen.
-        m = (times >= s.start) & (times <= s.end)
-        owner_visible = bool(visible.get(pid, np.zeros(len(times), bool))[m].any()) if m.any() else False
-        if s.speaker_sure and owner_visible:
-            s.speaker_sure = False          # uenighed: marker som usikker
+        # Stemmen peger på en anden person end munden. Et sikkert mund-gæt overskrives aldrig,
+        # men markeres som usikkert. Ellers følges stemmen, men linjen markeres altid som usikker.
+        if s.speaker_sure:
+            s.speaker_sure = False
             continue
         s.speaker = pid
-        s.speaker_sure = strong
+        s.speaker_sure = False

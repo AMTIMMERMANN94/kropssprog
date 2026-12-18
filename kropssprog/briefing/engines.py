@@ -65,7 +65,7 @@ Sådan arbejder du:
 Regler, som du skal overholde:
 - Der findes intet sikkert tegn på løgn. Selv eksperter rammer kun lidt over tilfældighed. Skriv aldrig, at personen lyver eller taler sandt.
 - Hvert tegn kan have andre forklaringer: nervøsitet, frygt for ikke at blive troet, ubehag ved emnet, træthed, kultur, at tænke sig om, eller at klippet er redigeret. Nævn de relevante alternative forklaringer.
-- Byg kun på de data, du får. Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikker) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person. Udskriften kan indeholde fejl.
+- Byg kun på de data, du får. Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikkert) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person. Udskriften kan indeholde fejl.
 - Vurdér hvor meget data der er (dækning, længde, om der er tale). Er det tyndt, så sig det.
 
 Format (markdown, højst ca. 350 ord; skriv analysen én gang og stop derefter):
@@ -83,7 +83,7 @@ Regler:
 - Brug hotspots (steder hvor flere kanaler afviger samtidig), modsætninger mellem ord og krop, verbale markører og udskriften. Kobl tegn til det, der blev sagt.
 - Sammenlign med personens eget niveau i hele klippet.
 - Der findes intet sikkert tegn på løgn. Skriv aldrig, at nogen lyver eller taler sandt; beskriv hvor stærke og samstemmende tegnene er, og nævn alternative forklaringer.
-- Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikker) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person. Sig det, hvis data ikke kan besvare spørgsmålet.
+- Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikkert) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person. Sig det, hvis data ikke kan besvare spørgsmålet.
 
 DATA OM KLIPPET:
 """
@@ -92,12 +92,12 @@ DATA OM KLIPPET:
 def build_user_prompt(summary: dict, person_label: str, category: str, context: str,
                       focus: str = "generel") -> str:
     cat = CATEGORIES.get(category, category)
-    focus = CATEGORY_FOCUS.get(category, CATEGORY_FOCUS["andet"])
+    cat_focus = CATEGORY_FOCUS.get(category, CATEGORY_FOCUS["andet"])
     ctx = context.strip() or "(ingen kontekst angivet)"
     return (
         f"Situation: {cat}\n"
         f"Brugerens beskrivelse af klippet: {ctx}\n"
-        f"Fokus for denne type situation: {focus}\n\n"
+        f"Fokus for denne type situation: {cat_focus}\n\n"
         f"Person: {person_label}\n"
         f"Målinger for det markerede interval (JSON). 'interval' er værdien i perioden, 'hele_klippet' er personens baseline:\n"
         f"{_dump(summary)}\n\n"
@@ -113,7 +113,7 @@ Regler:
 - Byg på målingerne og udskriften nedenfor. Sig tydeligt, hvis data ikke kan besvare spørgsmålet.
 - Skeln mellem målt og tolket. Kropssprog afslører ikke løgn eller tanker; påstå aldrig, at nogen lyver.
 - Sammenlign med personens eget niveau i hele klippet.
-- Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikker) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person.
+- Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikkert) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person.
 
 DATA OM KLIPPET:
 """
@@ -155,12 +155,12 @@ def fit_clip_data(clip: dict, max_chars: int) -> dict:
         lambda: cut_cred(6, list(persons)),
         lambda: [persons.pop(k) for k in sorted(others(), key=cov)[:-4]],
         lambda: cut_events(0, others()),
-        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:2000]),
+        lambda: d.get("tale") and d["tale"].update(udskrift=_cut_lines(d["tale"].get("udskrift"), 2000)),
         lambda: [persons[k].get("ansigt", {}).pop("action_units (kun aktive)", None) for k in others()],
         lambda: [persons.pop(k) for k in sorted(others(), key=cov)[:-2]],
         lambda: cut_cred(2, others()),
         lambda: cut_events(5, list(persons)),
-        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:800]),
+        lambda: d.get("tale") and d["tale"].update(udskrift=_cut_lines(d["tale"].get("udskrift"), 800)),
     ]
     for step in steps:
         if len(_dump(d)) <= max_chars:
@@ -181,6 +181,21 @@ OLLAMA_CLIP_CHARS = 8_000
 OLLAMA_BRIEF_CHARS = 7_000
 
 
+
+def _cut_lines(lines, limit: int):
+    """Forkorter udskriften linje for linje (aldrig midt i et navn), jævnt fordelt over intervallet."""
+    if not isinstance(lines, list):
+        return str(lines or "")[:limit]
+    if sum(len(str(x)) + 4 for x in lines) <= limit:
+        return lines
+    n = len(lines)
+    for keep in range(n, 0, -1):
+        idx = sorted({round(i * (n - 1) / max(keep - 1, 1)) for i in range(keep)})
+        pick = [lines[i] for i in idx]
+        if sum(len(str(x)) + 4 for x in pick) <= limit:
+            return pick + ["(udskriften er forkortet)"]
+    return [str(lines[0])[:limit]]
+
 def shrink_summary(summary: dict, max_chars: int) -> dict:
     """Kortere målinger til små lokale modeller (de mister overblikket og gentager sig ved for meget data)."""
     import copy
@@ -192,13 +207,13 @@ def shrink_summary(summary: dict, max_chars: int) -> dict:
         lambda: d.__setitem__("hændelser", d.get("hændelser", [])[:15]),
         lambda: isinstance(aus, dict) and a.__setitem__(
             "action_units (0-1)", {k: v for k, v in aus.items() if ((v or {}).get("maks") or 0) >= 0.15}),
-        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:1500]),
+        lambda: d.get("tale") and d["tale"].update(udskrift=_cut_lines(d["tale"].get("udskrift"), 1500)),
         lambda: d.get("troværdighed") and d["troværdighed"].update(
             hotspots=[{**h, "signaler": h["signaler"][:6], "sagt": h["sagt"][:160]}
                       for h in sorted(d["troværdighed"]["hotspots"], key=lambda h: -h["styrke"])[:5]],
             verbale_markører=d["troværdighed"]["verbale_markører"][:6]),
         lambda: d.__setitem__("hændelser", d.get("hændelser", [])[:6]),
-        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:700]),
+        lambda: d.get("tale") and d["tale"].update(udskrift=_cut_lines(d["tale"].get("udskrift"), 700)),
         lambda: a.pop("følelseskomposit (relative, sammenlign med hele klippet)", None),
     ]
     for step in steps:

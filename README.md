@@ -43,9 +43,10 @@ Vil du have de skarpeste briefinger, kan du under **Indstillinger** vælge *Clau
 4. **Klik på en person** i videoen, i personlisten eller på personens bane i tidslinjen, og tryk *Lav briefing*. Briefingen skrives i fanen *Briefing*.
 5. Fanen **Chat**: stil spørgsmål om klippet, fx "Virker hun nervøs, da lønnen bliver nævnt?". Svarene bygger på målingerne af krop, ansigt og tale. (Kræver Ollama eller Claude.)
 6. Fanen **Tale** viser udskriften med tid og taler. Klik på en linje for at springe dertil. Fanen **Målinger** viser tallene bag briefingen.
-7. Dobbeltklik på en person i listen for at give personen et navn eller en rolle (fx "Kandidat"). Navnet bruges i briefing og chat.
+7. Dobbeltklik på en person i listen for at give personen et navn eller en rolle (fx "Kandidat"). Navnet bruges i briefing og chat. To personer kan ikke have samme navn.
+8. Tidspunkter i briefing, chat og målinger er links: klik for at springe dertil og markere stedet. Vælg slowmotion (0,5×, 0,25× eller 0,1×) ved afspilningsknappen, eller tryk **S** for at skifte hastighed.
 
-Genveje: mellemrum = afspil/pause, ← → = et billede frem/tilbage (med Shift: 10 billeder), I/O = start/slut på markering.
+Genveje: mellemrum = afspil/pause, S = skift hastighed (slowmotion), ← → = et billede frem/tilbage (med Shift: 10 billeder), I/O = start/slut på markering.
 
 I tidslinjen vises hver persons hændelser som markører med både farve og form, forklaret i signaturen under tidslinjen. Den øverste bane viser, hvornår der tales. Appen følger macOS' lyse eller mørke udseende.
 
@@ -64,8 +65,9 @@ Vælg **Analysefokus: Troværdighed** når du åbner et klip, eller slå **Trov�
 | Krop | krydsede arme, hånd ved ansigt/mund, hænder over skuldre, armåbenhed, hånd- og kropsbevægelse, skuldre trukket op, skulderhældning, læn frem/tilbage, kropsrotation |
 | Ansigt | 17 FACS action units, smil med øjenmuskler (Duchenne) vs. socialt smil, skævt smil, følelseskomposit (glæde, overraskelse, frygt, vrede, afsky, tristhed, foragt) |
 | Hoved og blik | blinkfrekvens, blik væk, hoveddrejning, bøjning, hældning, nik, hovedrysten |
-| Mikroudtryk | korte udsving (under ½ sekund) i et følelsesudtryk i forhold til personens eget niveau |
-| Tale og lyd | udskrift, sprog, hvem der taler (gættet ud fra mundbevægelser), taletid, ord pr. minut, stemmeleje og lydstyrke i forhold til personens eget niveau |
+| Ansigtsudtryksmodel | en trænet model (HSEmotion, AffectNet) vurderer hvert analyseret billede (standard 25 pr. sekund): vrede, foragt, afsky, frygt, glæde, neutral, tristhed, overraskelse |
+| Mikroudtryk | korte udsving (højst ½ sekund) i udtryksmodellen, som falder tilbage igen, helst understøttet af de tilsvarende action units |
+| Tale og lyd | udskrift, sprog, hvem der taler (gættet ud fra stemmegrupper og mundbevægelser; usikre linjer markeres), taletid, ord pr. minut, stemmeleje og lydstyrke i forhold til personens eget niveau |
 
 Alle værdier sammenlignes med personens eget niveau i hele klippet (baseline), fordi afvigelser fra personens normale adfærd siger mere end absolutte værdier.
 

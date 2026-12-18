@@ -110,7 +110,7 @@ class AnalysisWorker(QObject):
                                           paths.app_support_dir() / "whisper", ap)
                 except Exception as e:  # noqa: BLE001
                     traceback.print_exc()
-                    audio = AudioResult(language=None, note=f"Lyden kunne ikke analyseres: {e}")
+                    audio = AudioResult(language=None, note=f"Lyden kunne ikke analyseres: {e}", version=0)  # prøves igen
             self.finished.emit(a, audio)
         except Cancelled:
             self.failed.emit("")
@@ -296,8 +296,8 @@ def summary_html(s: dict) -> str:
     return "".join(out)
 
 
-_TIME_RE = re.compile(r"(?<![\w:.\[])(\d{1,2}):([0-5]\d)(?:\.(\d))?"
-                      r"(?:\s*[–-]\s*(\d{1,2}):([0-5]\d)(?:\.(\d))?)?(?![\d:])")
+_TIME_RE = re.compile(r"(?<![\w:.\[])(\d{1,3}):([0-5]\d)(?:\.(\d)\d?)?"
+                      r"(?:\s*[–-]\s*(\d{1,3}):([0-5]\d)(?:\.(\d)\d?)?)?(?![\d:])")
 
 
 def time_link(text: str) -> str:
@@ -313,6 +313,8 @@ def linkify_times(md: str) -> str:
         return int(m.group(i)) * 60 + int(m.group(i + 1)) + (int(m.group(i + 2)) / 10 if m.group(i + 2) else 0)
 
     def rep(m):
+        if re.search(r"\bkl\.?\s*$", m.string[max(0, m.start() - 5):m.start()], re.I):
+            return m.group(0)  # et klokkeslæt, ikke et sted i klippet
         t0 = sec(m, 1)
         href = f"tid:{t0:.1f}" + (f"-{sec(m, 4):.1f}" if m.group(4) else "")
         return f"[{m.group(0)}]({href})"
@@ -654,6 +656,9 @@ class MainWindow(QMainWindow):
             a.save(folder)
         if audio is not None:
             audio.save(folder / "audio.json")
+        elif not self._job["audio_only"]:
+            # En gammel lydanalyse hører til den gamle personnummerering.
+            (folder / "audio.json").unlink(missing_ok=True)
         self._set_analysis(a, folder, audio)
 
     def _analysis_failed(self, msg: str):
@@ -797,7 +802,17 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "Giv personen et navn", "Navn eller rolle, fx \u201dKandidat\u201d:",
                                         text=self.label(pid))
         if ok and self.analysis:
-            self.analysis.meta.setdefault("navne", {})[str(pid)] = name.strip() or f"Person {pid}"
+            new = name.strip() or f"Person {pid}"
+            old = self.label(pid)
+            if any(self.label(q) == new for q in self.analysis.persons if q != pid):
+                QMessageBox.information(self, "Navnet er i brug",
+                                        f"En anden person hedder allerede \u201d{new}\u201d. Vælg et andet navn, så personerne ikke blandes sammen.")
+                return
+            self.analysis.meta.setdefault("navne", {})[str(pid)] = new
+            if self.chat_history and new != old:
+                # Fortæl sprogmodellen om navneskiftet, så tidligere svar ikke blandes sammen.
+                self.chat_history.append({"role": "user", "content": f"(Bemærk: {old} hedder nu {new}.)"})
+                self.chat_history.append({"role": "assistant", "content": f"Forstået, {old} kaldes nu {new}."})
             self.analysis.save_meta(self.analysis_dir)
             self._refresh_people()
             self._fill_transcript()
@@ -1026,7 +1041,7 @@ class MainWindow(QMainWindow):
         if not parts or not self.analysis:
             return
         self.stop()
-        t0 = max(0.0, parts[0])
+        t0 = min(max(0.0, parts[0]), self.analysis.duration)
         if len(parts) > 1 and parts[1] > t0:
             self.timeline.set_selection(t0, min(parts[1], self.analysis.duration))
         self.seek(t0)
@@ -1034,12 +1049,19 @@ class MainWindow(QMainWindow):
     def position_text(self, pid: int) -> str:
         """Hvor personen typisk står i billedet, så sprogmodellen kan koble navne til brugerens beskrivelse."""
         p = self.analysis.persons[pid]
-        if not p.present.any():
+        t0, t1 = self._interval()
+        t = self.analysis.times
+        m = p.present & (t >= t0) & (t <= t1)
+        if not m.any():
+            m = p.present
+        if not m.any():
             return "ukendt"
-        cx = float(np.nanmedian((p.bbox[p.present, 0] + p.bbox[p.present, 2]) / 2))
+        cx = float(np.nanmedian((p.bbox[m, 0] + p.bbox[m, 2]) / 2))
+        w = float(np.nanmedian(p.bbox[m, 2] - p.bbox[m, 0]))
         side = "til venstre" if cx < 0.4 else "til højre" if cx > 0.6 else "i midten"
-        secs = p.present.sum() / max(self.analysis.analysis_fps, 1e-6)
-        return f"typisk {side} i billedet, synlig {secs:.0f} s af klippet"
+        size = "fylder meget af billedet (nærbillede)" if w > 0.45 else "fylder lidt af billedet" if w < 0.2 else "mellemstor i billedet"
+        secs = (p.present & (t >= t0) & (t <= t1)).sum() / max(self.analysis.analysis_fps, 1e-6)
+        return f"typisk {side} i billedet, {size}, synlig {secs:.0f} s af intervallet"
 
     # ------------------------------------------------------------ troværdighed
     def focus(self) -> str:

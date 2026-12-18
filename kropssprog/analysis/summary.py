@@ -268,6 +268,6 @@ def summarize_speech(audio, pid: int, t0: float, t1: float, labels: dict[int, st
     }
     if own:
         out["personens_stemme"] = {"interval": stats(own), "hele_klippet": stats(own_all)}
-    out["note"] = ("Taleren er gættet ud fra mundbevægelser og kan være forkert. "
+    out["note"] = ("Taleren er gættet ud fra stemme og mundbevægelser; linjer markeret (usikkert) kan have forkert taler. "
                    "Lydstyrke afhænger af mikrofonens placering.")
     return out

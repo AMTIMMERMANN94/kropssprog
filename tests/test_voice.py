@@ -32,3 +32,26 @@ def test_voice_groups_fix_wrong_mouth_guesses():
     visible = {1: np.ones(len(times), bool), 2: np.ones(len(times), bool)}
     refine_speakers(segs, audio, visible, times)
     assert [s.speaker for s in segs] == order
+
+
+def test_two_voice_groups_never_share_one_person(monkeypatch):
+    """To stemmegrupper må ikke begge tildeles samme person, og et sikkert mund-gæt overskrives ikke."""
+    import numpy as np
+    from kropssprog.analysis import voice
+    from kropssprog.analysis.audio import Segment
+
+    segs = [Segment(i, i + 0.9, "x", speaker=1 if i % 3 else 2, speaker_sure=bool(i % 2)) for i in range(12)]
+    before = [(s.speaker, s.speaker_sure) for s in segs]
+    monkeypatch.setattr(voice, "segment_embedding", lambda *a: np.zeros(3))
+    monkeypatch.setattr(voice, "voice_groups", lambda e, m=4: np.array([i % 2 for i in range(len(e))]))
+    voice.refine_speakers(segs, np.zeros(16000 * 13, np.float32), {}, np.arange(0, 13, 0.1))
+    for (sp, sure), s in zip(before, segs):
+        if sure:
+            assert s.speaker == sp          # sikre gæt flyttes ikke
+        if s.speaker != sp:
+            assert not s.speaker_sure       # flyttede linjer er altid usikre
+    owners = {}
+    for i, s in enumerate(segs):
+        if s.speaker != before[i][0]:
+            owners.setdefault(i % 2, set()).add(s.speaker)
+    assert len({p for v in owners.values() for p in v}) == sum(len(v) for v in owners.values())

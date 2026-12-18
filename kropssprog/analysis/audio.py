@@ -38,7 +38,7 @@ class AudioResult:
     volume_db: list[Optional[float]] = field(default_factory=list)
     pitch_hz: list[Optional[float]] = field(default_factory=list)
     note: str = ""
-    version: int = 1            # 2: talere koblet med stemmegrupper og segmenter delt ved pauser
+    version: int = 2            # 2: talere koblet med stemmegrupper og segmenter delt ved pauser
 
     def save(self, path: Path) -> None:
         d = asdict(self)
@@ -47,6 +47,7 @@ class AudioResult:
     @classmethod
     def load(cls, path: Path) -> "AudioResult":
         d = json.loads(path.read_text(encoding="utf-8"))
+        d.setdefault("version", 1)  # gemt før versionsfeltet fandtes
         segs = [Segment(**s) for s in d.pop("segments", [])]
         return cls(segments=segs, **d)
 
