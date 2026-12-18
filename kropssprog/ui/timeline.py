@@ -21,6 +21,7 @@ EVENT_STYLES = {
     "lukket_holdning": (QColor("#64748b"), "bar", "Krydsede arme"),
     "nik": (QColor("#0ea5e9"), "triangle_up", "Nik"),
     "ryst": (QColor("#d946ef"), "triangle_down", "Hovedrysten"),
+    "hotspot": (QColor("#f97316"), "star", "Sted værd at undersøge"),
 }
 SPEECH_PID = 0
 
@@ -159,6 +160,12 @@ class TimelineWidget(QWidget):
                     style = EVENT_STYLES.get(kind)
                     if style is None:
                         continue
+                    if kind == "hotspot":
+                        band = QColor(style[0])
+                        band.setAlpha(70)
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(band)
+                        p.drawRect(QRectF(self._x(a), y + 2, max(self._x(b) - self._x(a), 3), LANE_H - 4))
                     draw_marker(p, style, QPointF(self._x(a), y + LANE_H / 2))
             if sel:
                 p.setPen(QPen(lane.color, 1.5))
@@ -283,6 +290,14 @@ def draw_marker(p: QPainter, style, c: QPointF, r: float = 3.5) -> None:
         p.drawPolygon([QPointF(x, y - r * 1.2), QPointF(x + r * 1.2, y + r), QPointF(x - r * 1.2, y + r)])
     elif shape == "triangle_down":
         p.drawPolygon([QPointF(x, y + r * 1.2), QPointF(x + r * 1.2, y - r), QPointF(x - r * 1.2, y - r)])
+    elif shape == "star":
+        import math
+        pts = []
+        for i in range(10):
+            rr = r * 1.6 if i % 2 == 0 else r * 0.7
+            ang = -math.pi / 2 + i * math.pi / 5
+            pts.append(QPointF(x + rr * math.cos(ang), y + rr * math.sin(ang)))
+        p.drawPolygon(pts)
 
 
 class TimelineLegend(QWidget):

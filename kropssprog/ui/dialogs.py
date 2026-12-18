@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from ..briefing.engines import CATEGORIES, OllamaEngine
+from ..briefing.engines import CATEGORIES, FOCUS_MODES, OllamaEngine
 from ..sources import is_url
 from .settings import ENGINE_LABELS, ENGINES, Settings
 
@@ -20,7 +20,7 @@ class ClipDialog(QDialog):
     """Vælg klip, kategori og en beskrivelse af situationen."""
 
     def __init__(self, parent=None, path: str = "", category: str = "andet", context: str = "",
-                 edit_only: bool = False):
+                 edit_only: bool = False, focus: str = "generel"):
         super().__init__(parent)
         self.setWindowTitle("Rediger kontekst" if edit_only else "Åbn klip")
         self.setMinimumWidth(520)
@@ -58,6 +58,18 @@ class ClipDialog(QDialog):
         self.category.setCurrentIndex(max(i, 0))
         form.addRow("Situation:", self.category)
 
+        self.focus = QComboBox()
+        for key, label in FOCUS_MODES.items():
+            self.focus.addItem(label, key)
+        self.focus.setCurrentIndex(max(self.focus.findData(focus), 0))
+        self.focus.setAccessibleName("Analysefokus")
+        form.addRow("Analysefokus:", self.focus)
+        fhint = QLabel("Troværdighed finder steder, hvor ord, stemme, ansigt og krop afviger fra personens "
+                       "normale niveau samtidig. Det viser, hvor man bør se nærmere, ikke om nogen lyver.")
+        fhint.setObjectName("muted")
+        fhint.setWordWrap(True)
+        form.addRow("", fhint)
+
         self.context = QPlainTextEdit(context)
         self.context.setPlaceholderText(
             "Beskriv situationen, så AI'en kan tolke bedre. Fx: \"Jobsamtale. Personen til venstre er "
@@ -92,6 +104,9 @@ class ClipDialog(QDialog):
 
     def values(self) -> tuple[str, str, str]:
         return self.path_edit.text().strip(), self.category.currentData(), self.context.toPlainText().strip()
+
+    def focus_value(self) -> str:
+        return self.focus.currentData()
 
 
 class SettingsDialog(QDialog):

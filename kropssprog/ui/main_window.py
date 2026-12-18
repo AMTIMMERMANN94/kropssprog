@@ -21,10 +21,12 @@ from PySide6.QtWidgets import (
 
 from .. import paths
 from ..analysis.audio import AudioResult, analyze_audio
+from ..analysis.credibility import analyze as analyze_credibility
+from ..analysis.credibility import describe_credibility, summarize_credibility
 from ..analysis.features import compute_signals, detect_events
 from ..analysis.pipeline import Analysis, Cancelled, analyze_video, video_key
 from ..analysis.summary import describe_rules, fmt_t, summarize, summarize_speech
-from ..briefing.engines import (CATEGORIES, OLLAMA_CLIP_CHARS, ClaudeEngine, EngineError, OllamaEngine,
+from ..briefing.engines import (CATEGORIES, FOCUS_MODES, OLLAMA_CLIP_CHARS, ClaudeEngine, EngineError, OllamaEngine,
                                 RuleEngine, build_chat_system)
 from ..sources import DownloadError, download_video, ffmpeg_exe, is_url, url_key
 from . import theme
@@ -243,6 +245,17 @@ def summary_html(s: dict) -> str:
 
     out = [f"<p><b>Interval {s['interval']['fra']}–{s['interval']['til']}</b> · {s['interval']['sekunder']} s · "
            f"ansigt målt {s['dækning']['ansigt_målt_pct']} %, krop {s['dækning']['krop_målt_pct']} %</p>"]
+    cred = s.get("troværdighed")
+    if cred:
+        out.append("<h4>Troværdighed: steder værd at undersøge</h4>")
+        if cred["hotspots"]:
+            out.append(table([["<nobr>" + h["tid"] + "</nobr>", str(len(h["kanaler"])), html.escape("; ".join(x.split(": ", 1)[1] for x in h["signaler"][:5])),
+                               html.escape(h["sagt"][:120])] for h in cred["hotspots"]],
+                             ["Tid", "Kanaler", "Tegn", "Sagt"]))
+        else:
+            out.append("<p>Ingen steder, hvor flere kanaler afviger samtidig.</p>")
+        for m in cred["modsætninger_mellem_ord_og_krop"]:
+            out.append(f"<p>{html.escape(m['tid'])}: {html.escape(m['hvad'])}</p>")
     if s.get("krop"):
         out.append("<h4>Krop</h4>")
         out.append(table([[html.escape(k.replace('_', ' ')), val(v['interval']), val(v['hele_klippet'])]
@@ -300,6 +313,7 @@ class MainWindow(QMainWindow):
         self.audio: AudioResult | None = None
         self.video: VideoSource | None = None
         self.signals: dict = {}
+        self._cred_cache: dict = {}
         self.events: dict = {}
         self.colors: dict = {}
         self.selected_pid: int | None = None
@@ -338,6 +352,12 @@ class MainWindow(QMainWindow):
         self.a_face.toggled.connect(self._toggle_overlays)
         tb.addAction(self.a_skel)
         tb.addAction(self.a_face)
+        tb.addSeparator()
+        self.a_cred = QAction("Troværdighed", self, checkable=True, checked=False)
+        self.a_cred.setToolTip("Find steder, hvor ord, stemme, ansigt og krop afviger fra personens normale niveau "
+                               "samtidig (mulige tegn på løgn). Viser hvor man bør se nærmere, ikke om nogen lyver.")
+        self.a_cred.toggled.connect(self._toggle_credibility)
+        tb.addAction(self.a_cred)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -517,6 +537,7 @@ class MainWindow(QMainWindow):
         self.player_controls.setVisible(loaded)
         self.a_ctx.setEnabled(loaded)
         self.a_delete.setEnabled(loaded)
+        self.a_cred.setEnabled(loaded)
         for w in (self.chat_input, self.chat_send, self.chat_clear):
             w.setEnabled(loaded)
 
@@ -526,9 +547,11 @@ class MainWindow(QMainWindow):
         if dlg.exec() != ClipDialog.Accepted:
             return
         src, category, context = dlg.values()
-        self.load_clip(src, category, context)
+        self.load_clip(src, category, context, focus=dlg.focus_value())
 
-    def load_clip(self, source, category: str = "andet", context: str = "", keep_meta: bool = False):
+    def load_clip(self, source, category: str = "andet", context: str = "", keep_meta: bool = False,
+                  focus: str = "generel"):
+        self._pending_focus = focus
         source = str(source)
         self.stop()
         folder = paths.analyses_dir() / (url_key(source) if is_url(source) else video_key(Path(source)))
@@ -538,6 +561,7 @@ class MainWindow(QMainWindow):
                 if not keep_meta:
                     a.meta["kategori"] = category
                     a.meta["kontekst"] = context
+                    a.meta["fokus"] = focus
                     a.save_meta(folder)
                 audio = AudioResult.load(folder / "audio.json") if (folder / "audio.json").exists() else None
                 self._set_analysis(a, folder, audio)
@@ -582,7 +606,8 @@ class MainWindow(QMainWindow):
         self._analysis_thread.quit()
         folder = self._job["folder"]
         if not self._job["audio_only"]:
-            a.meta.update({"kategori": self._job["category"], "kontekst": self._job["context"], "navne": {}})
+            a.meta.update({"kategori": self._job["category"], "kontekst": self._job["context"], "navne": {},
+                           "fokus": getattr(self, "_pending_focus", "generel")})
             a.save(folder)
         if audio is not None:
             audio.save(folder / "audio.json")
@@ -609,6 +634,10 @@ class MainWindow(QMainWindow):
         aspect = a.width / max(a.height, 1)
         self.signals = {pid: compute_signals(p, a.times, aspect) for pid, p in a.persons.items()}
         self.events = {pid: detect_events(s) for pid, s in self.signals.items()}
+        self._cred_cache = {}
+        self.a_cred.blockSignals(True)
+        self.a_cred.setChecked(self.focus() == "troværdighed")
+        self.a_cred.blockSignals(False)
         self.colors = {pid: QColor(PALETTE[(pid - 1) % len(PALETTE)]) for pid in a.persons}
         self.view.analysis = a
         self.view.colors = self.colors
@@ -673,6 +702,10 @@ class MainWindow(QMainWindow):
                     runs.append((float(a.times[start]), float(a.times[end]) + 1 / a.analysis_fps))
                     start = None
             evs = [(e.t0, e.t1, e.kind, e.text) for e in self.events.get(pid, []) if e.kind != "blink"]
+            if self.focus() == "troværdighed":
+                for h in self.credibility(pid).hotspots:
+                    evs.append((h["t0"], h["t1"], "hotspot",
+                                "Sted værd at undersøge: " + "; ".join(x.split(": ", 1)[1] for x in h["signaler"][:4])))
             lanes.append(Lane(pid=pid, label=lab, color=self.colors[pid], runs=runs, events=evs))
         self.person_list.blockSignals(False)
         rows = max(self.person_list.count(), 1)
@@ -733,9 +766,10 @@ class MainWindow(QMainWindow):
             return
         m = self.analysis.meta
         dlg = ClipDialog(self, path=self.analysis.video_path, category=m.get("kategori", "andet"),
-                         context=m.get("kontekst", ""), edit_only=True)
+                         context=m.get("kontekst", ""), edit_only=True, focus=self.focus())
         if dlg.exec() == ClipDialog.Accepted:
             _p, m["kategori"], m["kontekst"] = dlg.values()
+            self.set_focus(dlg.focus_value())
             self.analysis.save_meta(self.analysis_dir)
             self._update_clip_info()
 
@@ -752,7 +786,8 @@ class MainWindow(QMainWindow):
         src = a.meta.get("kilde", "")
         link = f" · <a href='{html.escape(src)}' style='color:{t.link}'>Åbn på YouTube</a>" if is_url(src) else ""
         lang = f" · tale: {self.audio.language}" if self.audio and self.audio.language else ""
-        self.clip_info.setText(f"{fmt_t(a.duration)} · {html.escape(cat)}{lang}{link}"
+        foc = " · <b>troværdighedsanalyse</b>" if self.focus() == "troværdighed" else ""
+        self.clip_info.setText(f"{fmt_t(a.duration)} · {html.escape(cat)}{foc}{lang}{link}"
                                f"<br><span style='color:{t.text}'>{ctx}</span>")
 
     # ------------------------------------------------------------ seneste og slet
@@ -925,7 +960,38 @@ class MainWindow(QMainWindow):
         tale = summarize_speech(self.audio, pid, t0, t1, self._labels())
         if tale:
             s["tale"] = tale
+        if self.focus() == "troværdighed":
+            s["troværdighed"] = summarize_credibility(self.credibility(pid), t0, t1)
         return s
+
+    # ------------------------------------------------------------ troværdighed
+    def focus(self) -> str:
+        return (self.analysis.meta.get("fokus") if self.analysis else None) or "generel"
+
+    def set_focus(self, focus: str):
+        if not self.analysis or focus == self.focus():
+            return
+        self.analysis.meta["fokus"] = focus
+        self.analysis.save_meta(self.analysis_dir)
+        self.a_cred.blockSignals(True)
+        self.a_cred.setChecked(focus == "troværdighed")
+        self.a_cred.blockSignals(False)
+        self._refresh_people()
+        self._update_measurements()
+        self._update_clip_info()
+
+    def _toggle_credibility(self, on: bool):
+        if not self.analysis:
+            self.a_cred.setChecked(False)
+            return
+        self.set_focus("troværdighed" if on else "generel")
+
+    def credibility(self, pid: int):
+        key = (pid, id(self.audio))
+        if key not in self._cred_cache:
+            self._cred_cache[key] = analyze_credibility(self.signals[pid], self.events[pid], self.audio, pid,
+                                                        self.analysis.duration)
+        return self._cred_cache[key]
 
     def _current_summary(self) -> dict | None:
         if self.selected_pid is None or not self.analysis:
@@ -934,7 +1000,8 @@ class MainWindow(QMainWindow):
 
     def _update_measurements(self):
         s = self._current_summary()
-        self.brief_btn.setText(f"Lav briefing om {self.label(self.selected_pid)}" if s else "Lav briefing")
+        what = "troværdighedsanalyse af" if self.focus() == "troværdighed" else "briefing om"
+        self.brief_btn.setText(f"Lav {what} {self.label(self.selected_pid)}" if s else "Lav briefing")
         if s:
             self.measure.setHtml(summary_html(s))
         else:
@@ -967,12 +1034,14 @@ class MainWindow(QMainWindow):
             return
         self._last_summary = s
         self._briefing_text = ""
+        self._autoscroll = not isinstance(engine, RuleEngine)
         self.briefing.setMarkdown(header + f"*Skriver briefing med {engine.name}…*")
         self.brief_btn.setEnabled(False)
         self.tabs.setCurrentIndex(0)
         m = self.analysis.meta
         cat, ctx = m.get("kategori", "andet"), m.get("kontekst", "")
-        worker = StreamWorker(lambda: engine.stream(s, name, cat, ctx))
+        focus = self.focus()
+        worker = StreamWorker(lambda: engine.stream(s, name, cat, ctx, focus))
         worker.chunk.connect(self._brief_chunk)
         worker.finished.connect(self._brief_done)
         worker.failed.connect(self._brief_failed)
@@ -983,8 +1052,9 @@ class MainWindow(QMainWindow):
     def _brief_chunk(self, c: str):
         self._briefing_text += c
         self.briefing.setMarkdown(self._brief_header + self._briefing_text)
-        sb = self.briefing.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        if self._autoscroll:
+            sb = self.briefing.verticalScrollBar()
+            sb.setValue(sb.maximum())
 
     def _brief_done(self):
         self._brief_thread.quit()
@@ -993,8 +1063,10 @@ class MainWindow(QMainWindow):
     def _brief_failed(self, msg: str):
         self._brief_thread.quit()
         self.brief_btn.setEnabled(True)
+        extra = (describe_credibility(self._last_summary["troværdighed"]) + "\n\n---\n\n"
+                 if self._last_summary.get("troværdighed") else "")
         self.briefing.setMarkdown(self._brief_header + f"⚠︎ {msg}\n\nIndtil da er her den regelbaserede beskrivelse:"
-                                  "\n\n---\n\n" + describe_rules(self._last_summary))
+                                  "\n\n---\n\n" + extra + describe_rules(self._last_summary))
 
     # ------------------------------------------------------------ chat
     def _clip_data(self) -> dict:
@@ -1005,9 +1077,12 @@ class MainWindow(QMainWindow):
             s = summarize(self.signals[pid], self.events[pid], t0, t1)
             if s["dækning"]["person_målt_pct"] > 0:
                 persons[self.label(pid)] = compact_summary(s)
+                if self.focus() == "troværdighed":
+                    persons[self.label(pid)]["troværdighed"] = summarize_credibility(self.credibility(pid), t0, t1)
         data = {
             "klip": a.meta.get("titel") or Path(a.video_path).name,
             "situation": CATEGORIES.get(a.meta.get("kategori", "andet")),
+            "analysefokus": FOCUS_MODES.get(self.focus()),
             "kontekst_fra_brugeren": a.meta.get("kontekst") or "(ingen)",
             "varighed": fmt_t(a.duration),
             "markeret_interval": f"{fmt_t(t0)}-{fmt_t(t1)}",
@@ -1040,7 +1115,7 @@ class MainWindow(QMainWindow):
             if isinstance(engine, RuleEngine):
                 engine.chat("", [])
             budget = OLLAMA_CLIP_CHARS if isinstance(engine, OllamaEngine) else 200_000
-            system = build_chat_system(self._clip_data(), budget)
+            system = build_chat_system(self._clip_data(), budget, self.focus())
         except EngineError as e:
             self._render_chat()
             self.chat_view.append(f"⚠︎ {e}")

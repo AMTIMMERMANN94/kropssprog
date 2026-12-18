@@ -49,6 +49,15 @@ Genveje: mellemrum = afspil/pause, ← → = et billede frem/tilbage (med Shift:
 
 I tidslinjen vises hver persons hændelser som markører med både farve og form, forklaret i signaturen under tidslinjen. Den øverste bane viser, hvornår der tales. Appen følger macOS' lyse eller mørke udseende.
 
+## Troværdighed (mulige tegn på løgn)
+Vælg **Analysefokus: Troværdighed** når du åbner et klip, eller slå **Troværdighed** til i værktøjslinjen. Så:
+- finder appen *hotspots*: steder, hvor mindst tre kanaler afviger fra personens eget normale niveau samtidig. Kanalerne er ord (fx "helt ærligt", "jeg kan ikke huske", benægtelser og sproglig afstand), stemme (pauser før svar, fyldord, tempo, leje, styrke), ansigt (mikroudtryk, læber presset sammen, mundvige ned, skævt smil), krop (selvberøring, frysning, uro) og blik (kigger væk, blinkbyger);
+- markerer den modsætninger mellem ord og krop, fx "ja" mens hovedet rystes;
+- vises hotspots som orange stjerner i tidslinjen og øverst under *Målinger*;
+- skriver briefing og chat en troværdighedsanalyse med baseline, steder værd at undersøge, ordvalg, mulige forklaringer og forslag til opfølgende spørgsmål.
+
+> Der findes intet sikkert tegn på løgn, og selv trænede eksperter rammer kun lidt over tilfældighed. Tilstanden viser, hvor man bør se og spørge nærmere. Den afgør ikke, om nogen lyver, og de samme tegn ses ved nervøsitet, ubehag eller koncentration.
+
 ## Hvad måles
 | Område | Signaler |
 |---|---|

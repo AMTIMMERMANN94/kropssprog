@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from typing import Iterator
 
+from ..analysis.credibility import describe_credibility
 from ..analysis.summary import describe_rules
 
 CATEGORIES = {
@@ -45,7 +46,50 @@ Format (markdown, højst ca. 300 ord):
 **Forbehold:** én linje."""
 
 
-def build_user_prompt(summary: dict, person_label: str, category: str, context: str) -> str:
+FOCUS_MODES = {
+    "generel": "Generel kropssprogsanalyse",
+    "troværdighed": "Troværdighed (mulige tegn på løgn)",
+}
+
+CREDIBILITY_PROMPT = """Du er ekspert i troværdighedsvurdering: verbal og nonverbal kommunikation, stemme, ansigtsudtryk (FACS) og mikroudtryk, som de bruges i efterforskning og forskning i løgnedetektion. Du skriver en troværdighedsanalyse på dansk ud fra automatiske målinger og en udskrift af talen.
+
+Sådan arbejder du:
+- Start med personens baseline: hvordan taler, bevæger og udtrykker personen sig normalt i klippet?
+- Gennemgå de markerede hotspots (steder hvor flere kanaler afviger samtidig) og modsætninger mellem ord og krop. Det er de vigtigste fund.
+- Tolk ordene: undvigende eller ufuldstændige svar, svar på et andet spørgsmål end det stillede, forsikringer om ærlighed ("helt ærligt", "jeg sværger"), mange forbehold, sproglig afstand ("den kvinde"), benægtelser uden detaljer, gentagelse af spørgsmålet for at vinde tid, usædvanligt få eller mange detaljer, ændringer i historien.
+- Tolk stemmen: pauser før svar, fyldord, ændret tempo, leje og styrke i forhold til baseline.
+- Tolk ansigt og krop: mikroudtryk, læber der presses sammen (AU24), mundvige ned (AU15), ensidigt smil, selvberøring, frysning eller pludselig uro, blik væk, blinkbyger, nik/ryst der modsiger ordene.
+- Kobl altid tegnene til det, der bliver sagt på samme tidspunkt.
+
+Regler, som du skal overholde:
+- Der findes intet sikkert tegn på løgn. Selv eksperter rammer kun lidt over tilfældighed. Skriv aldrig, at personen lyver eller taler sandt.
+- Hvert tegn kan have andre forklaringer: nervøsitet, frygt for ikke at blive troet, ubehag ved emnet, træthed, kultur, at tænke sig om, eller at klippet er redigeret. Nævn de relevante alternative forklaringer.
+- Byg kun på de data, du får. Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert. Udskriften kan indeholde fejl.
+- Vurdér hvor meget data der er (dækning, længde, om der er tale). Er det tyndt, så sig det.
+
+Format (markdown, højst ca. 400 ord):
+**Samlet indtryk:** 2-3 sætninger om, hvor mange og hvor stærke afvigelser der er, og om de samler sig omkring bestemte emner. Brug en af: "ingen tydelige afvigelser", "enkelte afvigelser", "flere samtidige afvigelser", "mange samtidige afvigelser omkring bestemte emner".
+**Personens baseline:** kort.
+**Steder værd at undersøge:** for hvert vigtigt tidspunkt (mm:ss): hvad blev sagt, hvilke tegn, mulige forklaringer.
+**Ord og indhold:** verbale tegn.
+**Modsætninger mellem ord og krop:** hvis nogen.
+**Opfølgende spørgsmål:** 2-4 konkrete spørgsmål, der kunne afklare de usikre steder.
+**Forbehold:** én linje om, at analysen viser steder værd at undersøge, ikke om nogen lyver."""
+
+CREDIBILITY_CHAT = """Du er ekspert i troværdighedsvurdering: verbal og nonverbal kommunikation, stemme, ansigtsudtryk (FACS) og mikroudtryk. Brugeren analyserer et videoklip for mulige tegn på løgn og stiller spørgsmål. Svar på dansk, konkret og kort (typisk 50-250 ord), med tidspunkter (mm:ss).
+
+Regler:
+- Brug hotspots (steder hvor flere kanaler afviger samtidig), modsætninger mellem ord og krop, verbale markører og udskriften. Kobl tegn til det, der blev sagt.
+- Sammenlign med personens eget niveau i hele klippet.
+- Der findes intet sikkert tegn på løgn. Skriv aldrig, at nogen lyver eller taler sandt; beskriv hvor stærke og samstemmende tegnene er, og nævn alternative forklaringer.
+- Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert. Sig det, hvis data ikke kan besvare spørgsmålet.
+
+DATA OM KLIPPET:
+"""
+
+
+def build_user_prompt(summary: dict, person_label: str, category: str, context: str,
+                      focus: str = "generel") -> str:
     cat = CATEGORIES.get(category, category)
     focus = CATEGORY_FOCUS.get(category, CATEGORY_FOCUS["andet"])
     ctx = context.strip() or "(ingen kontekst angivet)"
@@ -56,7 +100,9 @@ def build_user_prompt(summary: dict, person_label: str, category: str, context: 
         f"Person: {person_label}\n"
         f"Målinger for det markerede interval (JSON). 'interval' er værdien i perioden, 'hele_klippet' er personens baseline:\n"
         f"{json.dumps(summary, ensure_ascii=False, indent=1)}\n\n"
-        f"Skriv briefingen om {person_label} i dette interval."
+        + (f"Skriv troværdighedsanalysen af {person_label} i dette interval. Afsnittet 'troværdighed' i målingerne "
+           f"indeholder hotspots, modsætninger og verbale markører."
+           if focus == "troværdighed" else f"Skriv briefingen om {person_label} i dette interval.")
     )
 
 
@@ -95,13 +141,23 @@ def fit_clip_data(clip: dict, max_chars: int) -> dict:
     def cov(k):
         return (persons[k].get("dækning") or {}).get("person_målt_pct", 0) or 0
 
+    def cut_cred(n, who):
+        for k in who:
+            c = persons[k].get("troværdighed")
+            if isinstance(c, dict):
+                c["hotspots"] = sorted(c.get("hotspots", []), key=lambda h: -h.get("styrke", 0))[:n]
+                c["verbale_markører"] = c.get("verbale_markører", [])[:n]
+                c.pop("note", None)
+
     steps = [
         lambda: cut_events(12, list(persons)),
+        lambda: cut_cred(6, list(persons)),
         lambda: [persons.pop(k) for k in sorted(others(), key=cov)[:-4]],
         lambda: cut_events(0, others()),
         lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:2000]),
         lambda: [persons[k].get("ansigt", {}).pop("action_units (kun aktive)", None) for k in others()],
         lambda: [persons.pop(k) for k in sorted(others(), key=cov)[:-2]],
+        lambda: cut_cred(2, others()),
         lambda: cut_events(5, list(persons)),
         lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:800]),
     ]
@@ -114,8 +170,9 @@ def fit_clip_data(clip: dict, max_chars: int) -> dict:
     return d
 
 
-def build_chat_system(clip: dict, max_chars: int = 200_000) -> str:
-    return CHAT_SYSTEM + _dump(fit_clip_data(clip, max_chars))
+def build_chat_system(clip: dict, max_chars: int = 200_000, focus: str = "generel") -> str:
+    head = CREDIBILITY_CHAT if focus == "troværdighed" else CHAT_SYSTEM
+    return head + _dump(fit_clip_data(clip, max_chars))
 
 
 # Lokale modeller har begrænset hukommelse: hold data og samtale korte.
@@ -130,15 +187,20 @@ class EngineError(Exception):
 class RuleEngine:
     name = "Regelbaseret (uden AI)"
 
-    def stream(self, summary: dict, person_label: str, category: str, context: str) -> Iterator[str]:
-        yield describe_rules(summary)
+    def stream(self, summary: dict, person_label: str, category: str, context: str,
+               focus: str = "generel") -> Iterator[str]:
+        text = describe_rules(summary)
+        if focus == "troværdighed" and summary.get("troværdighed"):
+            text = describe_credibility(summary["troværdighed"]) + "\n\n---\n\n" + text
+        yield text
 
     def chat(self, system: str, history: list[dict]) -> Iterator[str]:
         raise EngineError("Chat kræver en sprogmodel. Vælg Ollama (gratis) eller Claude under Indstillinger.")
 
 
-def _briefing_messages(summary, person_label, category, context):
-    return SYSTEM_PROMPT, [{"role": "user", "content": build_user_prompt(summary, person_label, category, context)}]
+def _briefing_messages(summary, person_label, category, context, focus="generel"):
+    system = CREDIBILITY_PROMPT if focus == "troværdighed" else SYSTEM_PROMPT
+    return system, [{"role": "user", "content": build_user_prompt(summary, person_label, category, context, focus)}]
 
 
 class OllamaEngine:
@@ -157,8 +219,9 @@ class OllamaEngine:
         except (urllib.error.URLError, OSError, ValueError):
             return []
 
-    def stream(self, summary: dict, person_label: str, category: str, context: str) -> Iterator[str]:
-        return self.chat(*_briefing_messages(summary, person_label, category, context))
+    def stream(self, summary: dict, person_label: str, category: str, context: str,
+               focus: str = "generel") -> Iterator[str]:
+        return self.chat(*_briefing_messages(summary, person_label, category, context, focus))
 
     def chat(self, system: str, history: list[dict]) -> Iterator[str]:
         body = json.dumps({
@@ -205,8 +268,9 @@ class ClaudeEngine:
         self.api_key = api_key
         self.model = model
 
-    def stream(self, summary: dict, person_label: str, category: str, context: str) -> Iterator[str]:
-        return self.chat(*_briefing_messages(summary, person_label, category, context))
+    def stream(self, summary: dict, person_label: str, category: str, context: str,
+               focus: str = "generel") -> Iterator[str]:
+        return self.chat(*_briefing_messages(summary, person_label, category, context, focus))
 
     def chat(self, system: str, history: list[dict]) -> Iterator[str]:
         import anthropic
