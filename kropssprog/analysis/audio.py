@@ -14,6 +14,7 @@ from .detector import BS_INDEX
 
 SR = 16000
 HOP = 0.1  # sekunder mellem stemmemålinger
+AUDIO_VERSION = 2
 
 
 @dataclass
@@ -37,6 +38,7 @@ class AudioResult:
     volume_db: list[Optional[float]] = field(default_factory=list)
     pitch_hz: list[Optional[float]] = field(default_factory=list)
     note: str = ""
+    version: int = 1            # 2: talere koblet med stemmegrupper og segmenter delt ved pauser
 
     def save(self, path: Path) -> None:
         d = asdict(self)
@@ -91,18 +93,39 @@ def prosody(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return t, db, f0
 
 
+def _split_on_pauses(seg, gap: float = 0.7) -> list[tuple[float, float, str]]:
+    """Deler et Whisper-segment ved pauser, så et taler-skift ikke ender midt i et segment."""
+    words = getattr(seg, "words", None) or []
+    if not words:
+        t = seg.text.strip()
+        return [(float(seg.start), float(seg.end), t)] if t else []
+    parts, cur = [], [words[0]]
+    for w in words[1:]:
+        if w.start - cur[-1].end > gap:
+            parts.append(cur)
+            cur = []
+        cur.append(w)
+    parts.append(cur)
+    out = []
+    for ws in parts:
+        text = "".join(w.word for w in ws).strip()
+        if text:
+            out.append((float(ws[0].start), float(ws[-1].end), text))
+    return out
+
+
 def transcribe(audio: np.ndarray, model_size: str, model_dir: Path,
                progress: Optional[Callable[[float], None]] = None) -> tuple[list[Segment], Optional[str]]:
     from faster_whisper import WhisperModel
 
     model = WhisperModel(model_size, device="cpu", compute_type="int8", download_root=str(model_dir))
     dur = len(audio) / SR
-    segs, info = model.transcribe(audio, vad_filter=True, beam_size=1, condition_on_previous_text=False)
+    segs, info = model.transcribe(audio, vad_filter=True, beam_size=1, condition_on_previous_text=False,
+                                  word_timestamps=True)
     out = []
     for s in segs:
-        text = s.text.strip()
-        if text:
-            out.append(Segment(start=float(s.start), end=float(s.end), text=text))
+        for start, end, text in _split_on_pauses(s):
+            out.append(Segment(start=start, end=end, text=text))
         if progress and dur:
             progress(min(s.end / dur, 1.0))
     return out, getattr(info, "language", None)
@@ -176,6 +199,14 @@ def analyze_audio(video: Path, analysis, ffmpeg: str, model_size: str, model_dir
         note = f"Transskription mislykkedes: {e}"
     attach_voice(segs, t, db, f0)
     assign_speakers(segs, analysis)
+    say("Kobler stemmer til personer…", 0.0)
+    try:
+        from .voice import refine_speakers
+        visible = {pid: p.has_face for pid, p in analysis.persons.items()}
+        refine_speakers(segs, audio, visible, analysis.times, max_speakers=max(2, min(6, len(analysis.persons) + 1)))
+    except Exception:  # noqa: BLE001 - stemmekobling er en forbedring, ikke et krav
+        import traceback
+        traceback.print_exc()
     rnd = lambda a: [None if (v is None or np.isnan(v)) else round(float(v), 1) for v in a]  # noqa: E731
     return AudioResult(language=lang, segments=segs, t=[round(float(x), 2) for x in t],
-                       volume_db=rnd(db), pitch_hz=rnd(f0), note=note)
+                       volume_db=rnd(db), pitch_hz=rnd(f0), note=note, version=AUDIO_VERSION)

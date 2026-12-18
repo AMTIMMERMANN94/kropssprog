@@ -50,11 +50,11 @@ class Settings:
 
     @property
     def analysis_fps(self) -> int:
-        return int(self.q.value("analysis_fps", 15))
+        return int(self.q.value("analysis_fps_v2", 25))
 
     @analysis_fps.setter
     def analysis_fps(self, v: int) -> None:
-        self.q.setValue("analysis_fps", int(v))
+        self.q.setValue("analysis_fps_v2", int(v))
 
     @property
     def analyze_audio(self) -> bool:

@@ -22,6 +22,8 @@ def selftest(video: str, whisper: str | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from . import paths
+    import numpy as np
+
     from .analysis.features import compute_signals, detect_events
     from .analysis.pipeline import analyze_video
     from .analysis.summary import describe_rules, summarize
@@ -38,11 +40,20 @@ def selftest(video: str, whisper: str | None = None) -> int:
     if getattr(sys, "frozen", False) and not models.get(paths.FACE_ID_MODEL):
         print("FEJL: ansigtsgenkendelsen (SFace) er ikke pakket med i appen")
         return 1
+    if getattr(sys, "frozen", False) and not models.get("enet_b0_8_best_vgaf.onnx"):
+        print("FEJL: ansigtsudtryksmodellen er ikke pakket med i appen")
+        return 1
     a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"],
                       embed_model=models["mobilenet_v3_large.tflite"],
-                      face_id_model=models.get(paths.FACE_ID_MODEL))
+                      face_id_model=models.get(paths.FACE_ID_MODEL),
+                      expr_model=models.get("enet_b0_8_best_vgaf.onnx"))
     print("Ansigtsgenkendelse:", "SFace" if models.get(paths.FACE_ID_MODEL) else "generel", flush=True)
     print(f"Personer fundet: {len(a.persons)}", flush=True)
+    has_expr = any(np.isfinite(p.expr).any() for p in a.persons.values())
+    print("Ansigtsudtryksmodel:", "aktiv" if has_expr else "ingen data", flush=True)
+    if a.persons and models.get("enet_b0_8_best_vgaf.onnx") and not has_expr:
+        print("FEJL: ansigtsudtryksmodellen gav ingen resultater")
+        return 1
     if whisper:
         from .analysis.audio import analyze_audio
         from .sources import ffmpeg_exe

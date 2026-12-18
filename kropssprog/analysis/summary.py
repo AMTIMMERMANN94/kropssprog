@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .expression import CLASSES as EXPR_CLASSES
+
 from .features import ACTION_UNITS, AU_DESC, EMOTIONS, Event, Signals
 
 
@@ -84,11 +86,22 @@ def summarize(sig: Signals, events: list[Event], t0: float, t1: float) -> dict:
                 continue
             emos[emo] = {"kombination": combo, "gns": _r(m), "maks": _r(float(np.nanmax(x[sel]))),
                          "hele_klippet_gns": _r(_mean(x))}
+        model = {}
+        for c in EXPR_CLASSES:
+            key = "model_" + c
+            if key not in S:
+                continue
+            x = S[key]
+            m = _mean(x[sel])
+            if m is None:
+                continue
+            model[c] = {"gns": _r(m), "maks": _r(float(np.nanmax(x[sel]))), "hele_klippet_gns": _r(_mean(x))}
         face_time = face_frames / sig.fps
         blinks = [e for e in events if e.kind == "blink" and t0 <= e.t0 <= t1]
         out["ansigt"] = {
             "action_units (0-1)": aus,
             "følelseskomposit (relative, sammenlign med hele klippet)": emos,
+            "udtryk fra ansigtsmodel (sandsynlighed 0-1)": model,
             "blink_pr_minut": round(60 * len(blinks) / face_time, 1) if face_time > 2 else None,
             "blink_pr_minut_hele_klippet": _blink_rate(events, S, sig.fps),
             "andel_tid_kigger_væk (ift. typisk retning)": cmp("kigger_væk", "frac"),

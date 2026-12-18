@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import re
 import json
 import shutil
 import ssl
@@ -11,16 +12,18 @@ import urllib.error
 from pathlib import Path
 
 import cv2
-from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPixmap
+import numpy as np
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMenu, QMessageBox, QProgressDialog, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStyle,
     QTabWidget, QTextBrowser, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import paths
-from ..analysis.audio import AudioResult, analyze_audio
+from ..analysis.audio import AUDIO_VERSION, AudioResult, analyze_audio
 from ..analysis.credibility import analyze as analyze_credibility
 from ..analysis.credibility import describe_credibility, summarize_credibility
 from ..analysis.features import compute_signals, detect_events
@@ -90,7 +93,8 @@ class AnalysisWorker(QObject):
                 a = analyze_video(video, models["pose_landmarker_full.task"], models["face_landmarker.task"],
                                   target_fps=self.fps, cancel=self.cancel, progress=self._report,
                                   embed_model=models["mobilenet_v3_large.tflite"],
-                                  face_id_model=models.get(paths.FACE_ID_MODEL))
+                                  face_id_model=models.get(paths.FACE_ID_MODEL),
+                                  expr_model=models.get("enet_b0_8_best_vgaf.onnx"))
                 a.meta["titel"] = title or video.name
                 a.meta["kilde"] = self.source
             audio = None
@@ -252,7 +256,7 @@ def summary_html(s: dict) -> str:
     if cred:
         out.append("<h4>Troværdighed: steder værd at undersøge</h4>")
         if cred["hotspots"]:
-            out.append(table([["<nobr>" + h["tid"] + "</nobr>", str(len(h["kanaler"])), html.escape("; ".join(x.split(": ", 1)[1] for x in h["signaler"][:5])),
+            out.append(table([[time_link(h["tid"]), str(len(h["kanaler"])), html.escape("; ".join(x.split(": ", 1)[1] for x in h["signaler"][:5])),
                                html.escape(h["sagt"][:120])] for h in cred["hotspots"]],
                              ["Tid", "Kanaler", "Tegn", "Sagt"]))
         else:
@@ -290,6 +294,29 @@ def summary_html(s: dict) -> str:
     if s.get("hændelser"):
         out.append("<h4>Hændelser</h4><ul>" + "".join(f"<li>{html.escape(e)}</li>" for e in s["hændelser"]) + "</ul>")
     return "".join(out)
+
+
+_TIME_RE = re.compile(r"(?<![\w:.\[])(\d{1,2}):([0-5]\d)(?:\.(\d))?"
+                      r"(?:\s*[–-]\s*(\d{1,2}):([0-5]\d)(?:\.(\d))?)?(?![\d:])")
+
+
+def time_link(text: str) -> str:
+    """Et tidsrum som HTML-link (til tabellerne under Målinger)."""
+    md = linkify_times(text)
+    m = re.fullmatch(r"\[(.+)\]\((tid:[^)]+)\)", md)
+    return f"<nobr><a href='{m.group(2)}'>{html.escape(m.group(1))}</a></nobr>" if m else html.escape(text)
+
+
+def linkify_times(md: str) -> str:
+    """Gør tidspunkter (mm:ss eller mm:ss–mm:ss) til links, der springer til stedet i videoen."""
+    def sec(m, i):
+        return int(m.group(i)) * 60 + int(m.group(i + 1)) + (int(m.group(i + 2)) / 10 if m.group(i + 2) else 0)
+
+    def rep(m):
+        t0 = sec(m, 1)
+        href = f"tid:{t0:.1f}" + (f"-{sec(m, 4):.1f}" if m.group(4) else "")
+        return f"[{m.group(0)}]({href})"
+    return _TIME_RE.sub(rep, md)
 
 
 def compact_summary(s: dict) -> dict:
@@ -415,6 +442,12 @@ class MainWindow(QMainWindow):
         self.play_btn.clicked.connect(self.toggle_play)
         self.time_label = label("00:00.0 / 00:00.0", wrap=False)
         self.time_label.setFont(tabular(self.time_label.font()))
+        self.speed = QComboBox()
+        for txt, v in (("1× normal", 1.0), ("0,5× langsom", 0.5), ("0,25× slowmotion", 0.25), ("0,1× meget langsom", 0.1)):
+            self.speed.addItem(txt, v)
+        self.speed.setAccessibleName("Afspilningshastighed")
+        self.speed.setToolTip("Afspilningshastighed. Slowmotion gør det lettere at se mikroudtryk. Genvej: S skifter hastighed.")
+        self.speed.currentIndexChanged.connect(self._speed_changed)
         self.play_sel_btn = QPushButton("Afspil markering")
         self.play_sel_btn.clicked.connect(self.play_selection)
         self.in_btn = QPushButton("Markér start (I)")
@@ -429,6 +462,7 @@ class MainWindow(QMainWindow):
         ctl.setSpacing(8)
         ctl.addWidget(self.play_btn)
         ctl.addWidget(self.time_label)
+        ctl.addWidget(self.speed)
         ctl.addSpacing(12)
         for w in (self.play_sel_btn, self.in_btn, self.out_btn, self.all_btn):
             ctl.addWidget(w)
@@ -476,7 +510,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(False)
         self.briefing = QTextBrowser()
-        self.briefing.setOpenExternalLinks(True)
+        self.briefing.setOpenLinks(False)
+        self.briefing.anchorClicked.connect(self._link_clicked)
         self.briefing.setPlaceholderText("Vælg en person og markér et interval i tidslinjen. Briefingen vises her.")
         self.tabs.addTab(self.briefing, "Briefing")
 
@@ -484,6 +519,8 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(chat_w)
         cl.setContentsMargins(0, 0, 0, 8)
         self.chat_view = QTextBrowser()
+        self.chat_view.setOpenLinks(False)
+        self.chat_view.anchorClicked.connect(self._link_clicked)
         self.chat_view.setPlaceholderText(
             "Stil spørgsmål om klippet. Svarene bygger på målingerne af krop, ansigt og tale i det markerede interval.")
         self.chat_input = QLineEdit()
@@ -511,6 +548,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.transcript, "Tale")
 
         self.measure = QTextBrowser()
+        self.measure.setOpenLinks(False)
+        self.measure.anchorClicked.connect(self._link_clicked)
         self.measure.setPlaceholderText("Vælg en person for at se de målte værdier.")
         self.tabs.addTab(self.measure, "Målinger")
 
@@ -568,7 +607,8 @@ class MainWindow(QMainWindow):
                     a.save_meta(folder)
                 audio = AudioResult.load(folder / "audio.json") if (folder / "audio.json").exists() else None
                 self._set_analysis(a, folder, audio)
-                if audio is None and self.settings.analyze_audio:
+                # Ældre lydanalyser laves om, så talerne kobles med stemmegenkendelse.
+                if (audio is None or audio.version < AUDIO_VERSION) and self.settings.analyze_audio:
                     self._run_worker(AnalysisWorker(source, folder, self.settings.analysis_fps, True,
                                                     self.settings.whisper_model, existing=a),
                                      folder, category, context, a.meta.get("titel", ""))
@@ -883,9 +923,16 @@ class MainWindow(QMainWindow):
             return
         if self.position >= self.analysis.duration - 0.05:
             self.seek(0)
-        self.timer.start(int(1000 / self.video.fps))
+        self.timer.start(self._frame_ms())
         self.play_btn.setIcon(media_icon("pause"))
         self.play_btn.setAccessibleName("Pause")
+
+    def _frame_ms(self) -> int:
+        return max(1, int(round(1000 / (self.video.fps * (self.speed.currentData() or 1.0)))))
+
+    def _speed_changed(self, _i=None):
+        if self.timer.isActive() and self.video:
+            self.timer.setInterval(self._frame_ms())
 
     def stop(self):
         self.timer.stop()
@@ -909,6 +956,8 @@ class MainWindow(QMainWindow):
             self._set_edge(True)
         elif k == Qt.Key_O:
             self._set_edge(False)
+        elif k == Qt.Key_S:
+            self.speed.setCurrentIndex((self.speed.currentIndex() + 1) % self.speed.count())
         elif k in (Qt.Key_Left, Qt.Key_Right) and self.video:
             step = 1 / self.video.fps * (10 if e.modifiers() & Qt.ShiftModifier else 1)
             self.seek(self.position + (step if k == Qt.Key_Right else -step))
@@ -963,9 +1012,34 @@ class MainWindow(QMainWindow):
         tale = summarize_speech(self.audio, pid, t0, t1, self._labels())
         if tale:
             s["tale"] = tale
+        s["placering"] = self.position_text(pid)
         if self.focus() == "troværdighed":
             s["troværdighed"] = summarize_credibility(self.credibility(pid), t0, t1)
         return s
+
+    def _link_clicked(self, url: QUrl):
+        """Klik på et tidspunkt i briefing, chat eller målinger: spring dertil og markér det."""
+        if url.scheme() != "tid":
+            QDesktopServices.openUrl(url)
+            return
+        parts = [float(x) for x in url.path().split("-") if x]
+        if not parts or not self.analysis:
+            return
+        self.stop()
+        t0 = max(0.0, parts[0])
+        if len(parts) > 1 and parts[1] > t0:
+            self.timeline.set_selection(t0, min(parts[1], self.analysis.duration))
+        self.seek(t0)
+
+    def position_text(self, pid: int) -> str:
+        """Hvor personen typisk står i billedet, så sprogmodellen kan koble navne til brugerens beskrivelse."""
+        p = self.analysis.persons[pid]
+        if not p.present.any():
+            return "ukendt"
+        cx = float(np.nanmedian((p.bbox[p.present, 0] + p.bbox[p.present, 2]) / 2))
+        side = "til venstre" if cx < 0.4 else "til højre" if cx > 0.6 else "i midten"
+        secs = p.present.sum() / max(self.analysis.analysis_fps, 1e-6)
+        return f"typisk {side} i billedet, synlig {secs:.0f} s af klippet"
 
     # ------------------------------------------------------------ troværdighed
     def focus(self) -> str:
@@ -1071,7 +1145,7 @@ class MainWindow(QMainWindow):
 
     def _brief_chunk(self, c: str):
         self._briefing_text += c
-        self.briefing.setMarkdown(self._brief_header + self._briefing_text)
+        self.briefing.setMarkdown(linkify_times(self._brief_header + self._briefing_text))
         if self._autoscroll:
             sb = self.briefing.verticalScrollBar()
             sb.setValue(sb.maximum())
@@ -1085,8 +1159,8 @@ class MainWindow(QMainWindow):
         self.brief_btn.setEnabled(True)
         extra = (describe_credibility(self._last_summary["troværdighed"]) + "\n\n---\n\n"
                  if self._last_summary.get("troværdighed") else "")
-        self.briefing.setMarkdown(self._brief_header + f"⚠︎ {msg}\n\nIndtil da er her den regelbaserede beskrivelse:"
-                                  "\n\n---\n\n" + extra + describe_rules(self._last_summary))
+        self.briefing.setMarkdown(linkify_times(self._brief_header + f"⚠︎ {msg}\n\nIndtil da er her den regelbaserede beskrivelse:"
+                                  "\n\n---\n\n" + extra + describe_rules(self._last_summary)))
 
     # ------------------------------------------------------------ chat
     def _clip_data(self) -> dict:
@@ -1096,7 +1170,7 @@ class MainWindow(QMainWindow):
         for pid in a.persons:
             s = summarize(self.signals[pid], self.events[pid], t0, t1)
             if s["dækning"]["person_målt_pct"] > 0:
-                persons[self.label(pid)] = compact_summary(s)
+                persons[self.label(pid)] = {"placering": self.position_text(pid), **compact_summary(s)}
                 if self.focus() == "troværdighed":
                     persons[self.label(pid)]["troværdighed"] = summarize_credibility(self.credibility(pid), t0, t1)
         data = {
@@ -1122,7 +1196,7 @@ class MainWindow(QMainWindow):
             parts.append(f"**{who}**\n\n{m['content']}")
         if pending is not None:
             parts.append(f"**Analyse**\n\n{pending or '*Tænker…*'}")
-        self.chat_view.setMarkdown("\n\n---\n\n".join(parts))
+        self.chat_view.setMarkdown(linkify_times("\n\n---\n\n".join(parts)))
         sb = self.chat_view.verticalScrollBar()
         sb.setValue(sb.maximum())
 

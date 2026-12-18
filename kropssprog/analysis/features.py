@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .detector import BS_INDEX
+from .expression import CLASSES as EXPR_CLASSES
 from .pipeline import PersonTrack
 
 # FACS action units tilnærmet med MediaPipes blendshapes. (navn, beskrivelse, blendshapes)
@@ -197,6 +198,11 @@ def compute_signals(p: PersonTrack, times: np.ndarray, aspect: float) -> Signals
     S["hoved_drej"] = np.where(f, p.head[:, 0] - yaw0, np.nan).astype(np.float32)
     S["kigger_væk"] = np.where(f, away.astype(np.float32), np.nan)
 
+    # Udtryk fra den trænede ansigtsmodel (hvis analysen har dem).
+    if getattr(p, "expr", None) is not None and np.isfinite(p.expr).any():
+        for k, name in enumerate(EXPR_CLASSES):
+            S["model_" + name] = p.expr[:, k].astype(np.float32)
+
     return Signals(t=times, fps=fps, series=S)
 
 
@@ -225,6 +231,50 @@ def _fill_short_gaps(mask: np.ndarray, max_gap: int) -> np.ndarray:
         if s > 0 and e < len(mask) - 1 and e - s + 1 <= max_gap:
             out[s:e + 1] = True
     return out
+
+
+# Muskler (FACS), der typisk følger med hvert udtryk; bruges som støtte for modellens udslag.
+MODEL_SUPPORT = {"vrede": ("AU4", "AU7", "AU24"), "foragt": ("AU14", "AU12"), "afsky": ("AU9", "AU10"),
+                 "frygt": ("AU1", "AU4", "AU5", "AU20"), "glæde": ("AU6", "AU12"),
+                 "tristhed": ("AU1", "AU4", "AU15"), "overraskelse": ("AU1", "AU2", "AU5", "AU26")}
+
+
+def _model_micro_expressions(S, t, fps, blinking, au_delta) -> list:
+    """Mikroudtryk ud fra den trænede ansigtsmodel: et udtryk, der kortvarigt (højst ½ s) springer
+    markant op over personens lokale niveau og falder igen. Styrkes, når musklerne bevæger sig med."""
+    ev = []
+    win = max(3, int(fps * 2))
+    for emo, aus in MODEL_SUPPORT.items():
+        x = S.get("model_" + emo)
+        if x is None or np.all(np.isnan(x)):
+            continue
+        x = x.astype(float)
+        base = _rolling_median(x, win)
+        delta = np.nan_to_num(x - base, nan=0)
+        mask = (delta > 0.25) & (np.nan_to_num(x, nan=0) > 0.35) & ~blinking
+        for s, e in _runs(mask):
+            dur = t[e] - t[s] + 1 / fps
+            if dur > 0.5:
+                continue
+            # Udtrykket skal falde igen bagefter (ellers er det starten på et længere udtryk).
+            after = x[e + 1:e + 1 + max(2, int(fps * 0.4))]
+            if len(after) and np.nanmin(after) > base[e] + 0.6 * delta[e]:
+                continue
+            support = []
+            for a in aus:
+                if a not in au_delta and a in S:
+                    xa = S[a].astype(float)
+                    au_delta[a] = np.nan_to_num(xa - _rolling_median(xa, max(3, int(fps * 3))), nan=0)
+                if a in au_delta and np.max(au_delta[a][s:e + 1]) > 0.08:
+                    support.append(a)
+            peak = float(np.nanmax(x[s:e + 1]))
+            single = e == s
+            if single and not support:
+                continue    # et enkelt billede uden muskelstøtte er for usikkert
+            txt = f"muligt mikroudtryk: {emo} ({dur * 1000:.0f} ms, model {peak:.0%}"
+            txt += (", " + "+".join(support) + ")") if support else ")"
+            ev.append(Event(float(t[s]), float(t[s] + dur), "mikroudtryk", txt, peak + 0.1 * len(support)))
+    return ev
 
 
 def detect_events(sig: Signals) -> list[Event]:
@@ -265,6 +315,7 @@ def detect_events(sig: Signals) -> list[Event]:
             txt += ", skævt/ensidigt"
         ev.append(Event(float(t[s]), float(t[e] + 1 / fps), "smil", txt, float(au12[seg].max())))
 
+    has_model = "model_neutral" in S
     # Mikroudtryk: kort udsving (< 0,5 s) i en følelseskomposit over personens lokale niveau.
     # Blink giver falske udslag i øjenmusklerne, så billeder omkring et blink springes over,
     # og ved sammensatte udtryk skal mindst to af musklerne bevæge sig samtidig.
@@ -288,12 +339,17 @@ def detect_events(sig: Signals) -> list[Event]:
         if len(aus) >= 2:
             active = np.sum([au_delta[a] > 0.1 for a in aus], axis=0)
             mask &= active >= 2
+        if has_model:
+            continue    # den trænede model bruges i stedet (se nedenfor)
         for s, e in _runs(mask):
             dur = t[e] - t[s] + 1 / fps
             peak = float(np.nanmax(delta[s:e + 1]))
             if dur <= 0.5 and (e > s or peak > thr * 1.7):
                 ev.append(Event(float(t[s]), float(t[s] + dur), "mikroudtryk",
                                 f"muligt mikroudtryk: {emo}", peak))
+
+    if has_model:
+        ev += _model_micro_expressions(S, t, fps, blinking, au_delta)
 
     # Nik og hovedrysten: hurtige frem-og-tilbage bevægelser
     for key, kind, text, amp in (("hoved_bøj", "nik", "nikker", 0.035), ("hoved_drej", "ryst", "ryster på hovedet", 0.12)):

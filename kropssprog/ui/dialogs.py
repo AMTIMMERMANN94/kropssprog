@@ -153,7 +153,7 @@ class SettingsDialog(QDialog):
         form.addRow("", note)
 
         self.fps = QSpinBox()
-        self.fps.setRange(5, 30)
+        self.fps.setRange(5, 60)
         self.fps.setValue(settings.analysis_fps)
         self.fps.setSuffix(" billeder/sek")
         form.addRow("Analysetæthed:", self.fps)

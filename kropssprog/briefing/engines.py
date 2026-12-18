@@ -65,7 +65,7 @@ Sådan arbejder du:
 Regler, som du skal overholde:
 - Der findes intet sikkert tegn på løgn. Selv eksperter rammer kun lidt over tilfældighed. Skriv aldrig, at personen lyver eller taler sandt.
 - Hvert tegn kan have andre forklaringer: nervøsitet, frygt for ikke at blive troet, ubehag ved emnet, træthed, kultur, at tænke sig om, eller at klippet er redigeret. Nævn de relevante alternative forklaringer.
-- Byg kun på de data, du får. Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert. Udskriften kan indeholde fejl.
+- Byg kun på de data, du får. Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikker) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person. Udskriften kan indeholde fejl.
 - Vurdér hvor meget data der er (dækning, længde, om der er tale). Er det tyndt, så sig det.
 
 Format (markdown, højst ca. 350 ord; skriv analysen én gang og stop derefter):
@@ -83,7 +83,7 @@ Regler:
 - Brug hotspots (steder hvor flere kanaler afviger samtidig), modsætninger mellem ord og krop, verbale markører og udskriften. Kobl tegn til det, der blev sagt.
 - Sammenlign med personens eget niveau i hele klippet.
 - Der findes intet sikkert tegn på løgn. Skriv aldrig, at nogen lyver eller taler sandt; beskriv hvor stærke og samstemmende tegnene er, og nævn alternative forklaringer.
-- Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert. Sig det, hvis data ikke kan besvare spørgsmålet.
+- Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikker) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person. Sig det, hvis data ikke kan besvare spørgsmålet.
 
 DATA OM KLIPPET:
 """
@@ -113,7 +113,7 @@ Regler:
 - Byg på målingerne og udskriften nedenfor. Sig tydeligt, hvis data ikke kan besvare spørgsmålet.
 - Skeln mellem målt og tolket. Kropssprog afslører ikke løgn eller tanker; påstå aldrig, at nogen lyver.
 - Sammenlign med personens eget niveau i hele klippet.
-- Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert.
+- Taleren i udskriften er gættet ud fra stemme og mundbevægelser; linjer markeret (usikker) kan have forkert taler. Brug personernes navne præcis som i data, og bland dem aldrig sammen. Feltet 'placering' fortæller, hvor personen står i billedet; brug det til at koble brugerens beskrivelse (fx 'kvinden til venstre') til den rigtige person.
 
 DATA OM KLIPPET:
 """

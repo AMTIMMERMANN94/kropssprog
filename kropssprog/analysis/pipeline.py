@@ -12,10 +12,12 @@ import cv2
 import numpy as np
 
 from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer
+from .expression import CLASSES as EXPR_CLASSES
+from .expression import ExpressionModel
 from .identity import GENERIC_SAME, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity, cluster, descriptor
 from .tracker import Tracker
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 N_BS = len(BLENDSHAPE_NAMES)
 N_CONTOUR = len(FACE_CONTOUR_IDX)
 
@@ -32,6 +34,7 @@ class PersonTrack:
     blend: np.ndarray        # (N, 52)
     head: np.ndarray         # (N, 3)
     contour: np.ndarray      # (N, K, 2)
+    expr: np.ndarray = None  # (N, 8) sandsynligheder fra udtryksmodellen (NaN uden ansigt)
 
     @classmethod
     def empty(cls, pid: int, n: int) -> "PersonTrack":
@@ -47,6 +50,7 @@ class PersonTrack:
             blend=np.full((n, N_BS), nan, np.float32),
             head=np.full((n, 3), nan, np.float32),
             contour=np.full((n, N_CONTOUR, 2), nan, np.float32),
+            expr=np.full((n, len(EXPR_CLASSES)), nan, np.float32),
         )
 
     def first_time_index(self) -> int:
@@ -86,8 +90,9 @@ class Analysis:
         folder.mkdir(parents=True, exist_ok=True)
         arrays = {"times": self.times}
         for pid, p in self.persons.items():
-            for name in ("present", "bbox", "has_pose", "pose", "world", "has_face", "blend", "head", "contour"):
-                arrays[f"p{pid}_{name}"] = getattr(p, name)
+            for name in ("present", "bbox", "has_pose", "pose", "world", "has_face", "blend", "head", "contour", "expr"):
+                if getattr(p, name) is not None:
+                    arrays[f"p{pid}_{name}"] = getattr(p, name)
         np.savez_compressed(folder / "data.npz", **arrays)
         info = {
             "format": FORMAT_VERSION,
@@ -117,7 +122,9 @@ class Analysis:
             for pid in info["persons"]:
                 kw = {name: data[f"p{pid}_{name}"] for name in
                       ("present", "bbox", "has_pose", "pose", "world", "has_face", "blend", "head", "contour")}
-                persons[pid] = PersonTrack(pid=pid, **kw)
+                n = len(kw["present"])
+                expr = data[f"p{pid}_expr"] if f"p{pid}_expr" in data else np.full((n, len(EXPR_CLASSES)), np.nan, np.float32)
+                persons[pid] = PersonTrack(pid=pid, expr=expr, **kw)
             times = data["times"]
         return cls(video_path=info["video_path"], width=info["width"], height=info["height"],
                    video_fps=info["video_fps"], duration=info["duration"], times=times,
@@ -194,6 +201,7 @@ def analyze_video(
     min_track_seconds: float = 0.5,
     embed_model: Optional[Path] = None,
     face_id_model: Optional[Path] = None,
+    expr_model: Optional[Path] = None,
 ) -> Analysis:
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
@@ -208,6 +216,7 @@ def analyze_video(
     scale = min(1.0, max_width / max(width, 1))
 
     analyzer = FrameAnalyzer(pose_model, face_model)
+    expr = ExpressionModel(expr_model) if expr_model and Path(expr_model).is_file() else None
     # Genkendelse: SFace hvis den findes, ellers det generelle fingeraftryk.
     face_id = FaceIdentity(face_id_model) if face_id_model and Path(face_id_model).is_file() else None
     embedder = FaceEmbedder(embed_model) if (embed_model and face_id is None) else None
@@ -252,7 +261,8 @@ def analyze_video(
                         elif embedder is not None:
                             # Ansigtet når det er fundet, ellers hovedet ud fra skelettet (fx ved bøjet hoved).
                             emb = embedder(bgr, d.face.bbox) if d.face is not None else embedder(bgr, hb, 1.3)
-                    obs.append((len(times), d, hb, _appearance(bgr, hb), shot, emb))
+                    ex = expr(rgb, d.face.bbox) if (expr is not None and d.face is not None) else None
+                    obs.append((len(times), d, hb, _appearance(bgr, hb), shot, emb, ex))
                 times.append(t)
                 if progress and total:
                     progress(min(fidx / total, 0.99))
@@ -275,7 +285,8 @@ def analyze_video(
     tracks: dict[int, PersonTrack] = {}
     for gid, obs in enumerate(groups, start=1):
         p = tracks[gid] = PersonTrack.empty(gid, n)
-        for i, d, *_ in obs:
+        for i, d, *rest in obs:
+            o_ex = rest[-1] if len(rest) >= 5 else None
             if p.present[i]:
                 continue
             p.present[i] = True
@@ -289,6 +300,8 @@ def analyze_video(
                 p.blend[i] = d.face.blend
                 p.head[i] = d.face.head
                 p.contour[i] = d.face.contour
+            if o_ex is not None:
+                p.expr[i] = o_ex
 
     # Fjern korte spor (støj) og nummerér personerne i den rækkefølge, de dukker op.
     keep = [p for p in tracks.values() if p.present.sum() >= min_track_seconds * eff_fps]
