@@ -103,3 +103,24 @@ def test_fit_clip_data_shrinks_to_budget():
     assert "Person 3" in small["personer_i_intervallet"]
     assert len(build_chat_system(clip, 8000)) < 12000
     assert len(clip["personer_i_intervallet"]) == 14  # originalen er uændret
+
+
+def test_stop_repetition_cuts_loops():
+    from kropssprog.briefing.engines import stop_repetition
+    para = "**Samlet indtryk:** Personen viser flere samtidige afvigelser omkring spørgsmålet om lønnen. "
+    out = "".join(stop_repetition(iter([para[i:i + 7] for i in range(0, len(para), 7)] * 5)))
+    assert out.count("Samlet indtryk") <= 2
+    assert "gentage sig" in out
+    normal = "".join(stop_repetition(iter(["Kort sagt: rolig. ", "Krop: åben holdning. ", "Ansigt: smiler ofte."])))
+    assert "gentage" not in normal
+
+
+def test_shrink_summary_for_small_models():
+    from kropssprog.briefing.engines import _dump, shrink_summary
+    s = {"hændelser": [f"00:{i:02d} smil" for i in range(60)], "tale": {"udskrift": "ord " * 3000},
+         "troværdighed": {"hotspots": [{"styrke": i, "signaler": ["a: b"] * 12, "sagt": "x" * 400} for i in range(12)],
+                          "verbale_markører": [{"tid": "00:01", "hvad": "x"}] * 20}}
+    small = shrink_summary(s, 7000)
+    assert len(_dump(small)) < len(_dump(s))
+    assert len(small["troværdighed"]["hotspots"]) <= 5
+    assert len(s["hændelser"]) == 60

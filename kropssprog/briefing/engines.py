@@ -43,7 +43,8 @@ Format (markdown, højst ca. 300 ord):
 **Ansigt:** punkter (nævn relevante FACS-koder i parentes).
 **Tale og stemme:** kun hvis der er tale i intervallet.
 **Bemærkelsesværdige øjeblikke:** tidspunkter (mm:ss) med kort forklaring.
-**Forbehold:** én linje."""
+**Forbehold:** én linje.
+Skriv briefingen én gang og stop derefter."""
 
 
 FOCUS_MODES = {
@@ -67,7 +68,7 @@ Regler, som du skal overholde:
 - Byg kun på de data, du får. Taleren i udskriften er gættet ud fra mundbevægelser og kan være forkert. Udskriften kan indeholde fejl.
 - Vurdér hvor meget data der er (dækning, længde, om der er tale). Er det tyndt, så sig det.
 
-Format (markdown, højst ca. 400 ord):
+Format (markdown, højst ca. 350 ord; skriv analysen én gang og stop derefter):
 **Samlet indtryk:** 2-3 sætninger om, hvor mange og hvor stærke afvigelser der er, og om de samler sig omkring bestemte emner. Brug en af: "ingen tydelige afvigelser", "enkelte afvigelser", "flere samtidige afvigelser", "mange samtidige afvigelser omkring bestemte emner".
 **Personens baseline:** kort.
 **Steder værd at undersøge:** for hvert vigtigt tidspunkt (mm:ss): hvad blev sagt, hvilke tegn, mulige forklaringer.
@@ -99,7 +100,7 @@ def build_user_prompt(summary: dict, person_label: str, category: str, context: 
         f"Fokus for denne type situation: {focus}\n\n"
         f"Person: {person_label}\n"
         f"Målinger for det markerede interval (JSON). 'interval' er værdien i perioden, 'hele_klippet' er personens baseline:\n"
-        f"{json.dumps(summary, ensure_ascii=False, indent=1)}\n\n"
+        f"{_dump(summary)}\n\n"
         + (f"Skriv troværdighedsanalysen af {person_label} i dette interval. Afsnittet 'troværdighed' i målingerne "
            f"indeholder hotspots, modsætninger og verbale markører."
            if focus == "troværdighed" else f"Skriv briefingen om {person_label} i dette interval.")
@@ -177,6 +178,47 @@ def build_chat_system(clip: dict, max_chars: int = 200_000, focus: str = "genere
 
 # Lokale modeller har begrænset hukommelse: hold data og samtale korte.
 OLLAMA_CLIP_CHARS = 8_000
+OLLAMA_BRIEF_CHARS = 7_000
+
+
+def shrink_summary(summary: dict, max_chars: int) -> dict:
+    """Kortere målinger til små lokale modeller (de mister overblikket og gentager sig ved for meget data)."""
+    import copy
+
+    d = copy.deepcopy(summary)
+    a = d.get("ansigt") or {}
+    aus = a.get("action_units (0-1)")
+    steps = [
+        lambda: d.__setitem__("hændelser", d.get("hændelser", [])[:15]),
+        lambda: isinstance(aus, dict) and a.__setitem__(
+            "action_units (0-1)", {k: v for k, v in aus.items() if ((v or {}).get("maks") or 0) >= 0.15}),
+        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:1500]),
+        lambda: d.get("troværdighed") and d["troværdighed"].update(
+            hotspots=[{**h, "signaler": h["signaler"][:6], "sagt": h["sagt"][:160]}
+                      for h in sorted(d["troværdighed"]["hotspots"], key=lambda h: -h["styrke"])[:5]],
+            verbale_markører=d["troværdighed"]["verbale_markører"][:6]),
+        lambda: d.__setitem__("hændelser", d.get("hændelser", [])[:6]),
+        lambda: d.get("tale") and d["tale"].update(udskrift=str(d["tale"].get("udskrift", ""))[:700]),
+        lambda: a.pop("følelseskomposit (relative, sammenlign med hele klippet)", None),
+    ]
+    for step in steps:
+        if len(_dump(d)) <= max_chars:
+            break
+        step()
+    return d
+
+
+def stop_repetition(chunks: Iterator[str], probe: int = 60) -> Iterator[str]:
+    """Stopper strømmen, hvis modellen begynder at skrive det samme igen."""
+    text = ""
+    for c in chunks:
+        text += c
+        yield c
+        if len(text) > 3 * probe:
+            tail = text[-probe:]
+            if text.find(tail) < len(text) - probe:
+                yield "\n\n*(Stoppet her, fordi sprogmodellen begyndte at gentage sig.)*"
+                return
 OLLAMA_HISTORY_MESSAGES = 8
 
 
@@ -221,14 +263,20 @@ class OllamaEngine:
 
     def stream(self, summary: dict, person_label: str, category: str, context: str,
                focus: str = "generel") -> Iterator[str]:
-        return self.chat(*_briefing_messages(summary, person_label, category, context, focus))
+        small = shrink_summary(summary, OLLAMA_BRIEF_CHARS)
+        return self.chat(*_briefing_messages(small, person_label, category, context, focus), max_tokens=1100)
 
-    def chat(self, system: str, history: list[dict]) -> Iterator[str]:
+    def chat(self, system: str, history: list[dict], max_tokens: int = 800) -> Iterator[str]:
+        return stop_repetition(self._chat(system, history, max_tokens))
+
+    def _chat(self, system: str, history: list[dict], max_tokens: int) -> Iterator[str]:
         body = json.dumps({
             "model": self.model,
             "stream": True,
             # Større kontekstvindue end Ollamas standard, så målinger og udskrift kan være med.
-            "options": {"temperature": 0.3, "num_ctx": 16384},
+            # Længdegrænse og gentagelsesstraf, så små modeller ikke går i ring.
+            "options": {"temperature": 0.3, "num_ctx": 16384, "num_predict": max_tokens,
+                        "repeat_penalty": 1.15, "repeat_last_n": 256},
             "messages": [{"role": "system", "content": system}] + history[-OLLAMA_HISTORY_MESSAGES:],
         }).encode()
         req = urllib.request.Request(self.host + "/api/chat", data=body,

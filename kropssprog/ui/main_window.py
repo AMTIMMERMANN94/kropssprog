@@ -124,10 +124,13 @@ class StreamWorker(QObject):
     def __init__(self, make_iter):
         super().__init__()
         self.make_iter = make_iter
+        self.cancelled = False
 
     def run(self):
         try:
             for c in self.make_iter():
+                if self.cancelled:      # en ny briefing er startet; denne stoppes
+                    break
                 self.chunk.emit(c)
             self.finished.emit()
         except EngineError as e:
@@ -1032,6 +1035,7 @@ class MainWindow(QMainWindow):
         except EngineError as e:
             self.briefing.setMarkdown(header + f"⚠︎ {e}\n\n---\n\n" + describe_rules(s))
             return
+        self._cancel_briefing()
         self._last_summary = s
         self._briefing_text = ""
         self._autoscroll = not isinstance(engine, RuleEngine)
@@ -1047,7 +1051,23 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._brief_failed)
         self._bworker = worker
         self._brief_thread = _start(worker, self)
+        worker.finished.connect(self._brief_thread.quit)
+        worker.failed.connect(self._brief_thread.quit)
         self._threads.append(self._brief_thread)
+
+    def _cancel_briefing(self):
+        """Stopper en igangværende briefing, så to briefinger ikke skriver i samme felt."""
+        old = getattr(self, "_bworker", None)
+        if old is None:
+            return
+        old.cancelled = True
+        for sig, slot in ((old.chunk, self._brief_chunk), (old.finished, self._brief_done),
+                          (old.failed, self._brief_failed)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._bworker = None
 
     def _brief_chunk(self, c: str):
         self._briefing_text += c
