@@ -23,27 +23,38 @@ import numpy as np
 # Grænser for gennemsnitlig cosinus-lighed mellem to grupper af spor.
 SFACE_SAME = 0.363       # OpenCVs anbefalede grænse for samme person
 SFACE_DUPLICATE = 0.75   # samtidige spor med så høj lighed er samme person fundet to gange
+SFACE_DIFFERENT = 0.2    # under denne lighed er to ansigter med sikkerhed forskellige personer
 GENERIC_SAME = 0.78
 SAME_PERSON = GENERIC_SAME
 
 
 class CutDetector:
-    """Finder klipskift ud fra et pludseligt skift i billedets farvefordeling."""
+    """Finder klipskift: et pludseligt skift i billedets farvefordeling, eller et pludseligt
+    spring i selve billedet (fx to nærbilleder med samme baggrund og farver, eller et hurtigt
+    panorerings-skift mellem to personer)."""
 
-    def __init__(self, threshold: float = 0.45):
+    def __init__(self, threshold: float = 0.45, jump: float = 0.12):
         self.threshold = threshold
+        self.jump = jump
         self.prev: Optional[np.ndarray] = None
+        self.prev_gray: Optional[np.ndarray] = None
+        self.recent: list[float] = []
 
     def __call__(self, bgr: np.ndarray) -> bool:
         small = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         hist = cv2.calcHist([hsv], [0, 1, 2], None, [8, 4, 4], [0, 180, 0, 256, 0, 256]).flatten()
         hist /= max(hist.sum(), 1.0)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
         cut = False
         if self.prev is not None:
             dist = 0.5 * float(np.abs(hist - self.prev).sum())   # 0 = ens, 1 = helt forskellige
-            cut = dist > self.threshold
+            pix = float(np.abs(gray - self.prev_gray).mean()) / 255.0
+            calm = float(np.median(self.recent)) if self.recent else 0.0
+            cut = dist > self.threshold or (pix > self.jump and (dist > 0.2 or pix > 4 * calm))
+            self.recent = (self.recent + [pix])[-10:]
         self.prev = hist
+        self.prev_gray = gray
         return cut
 
 
@@ -157,3 +168,77 @@ def cluster(groups: list[dict], threshold: float = SAME_PERSON,
         a["shots"] |= b["shots"]
         a["descs"] += b["descs"]
     return [c["members"] for c in clusters]
+
+
+def _hist_sim(a: np.ndarray, b: np.ndarray) -> float:
+    return 1.0 - 0.5 * float(np.abs(a - b).sum())
+
+
+def attach_weak(groups: list[dict], members: list[list[int]], threshold: float = GENERIC_SAME,
+                min_score: float = 0.5, margin: float = 0.05) -> list[list[int]]:
+    """Knytter personer uden ansigtsfingeraftryk til de genkendte personer.
+
+    Typisk totalbilleder, hvor ansigterne er for små eller set fra siden til ansigtsgenkendelse.
+    Uden dette får hver person et nyt nummer i hvert totalbillede.
+
+    1. Sporene uden ansigtsfingeraftryk samles først indbyrdes på det generelle fingeraftryk
+       (fx "personen til venstre i totalbillederne" på tværs af alle totalbilleder).
+    2. Hver samling knyttes til den genkendte person, den ligner mest på hoved (generelt
+       fingeraftryk) og tøj (farver under hovedet), hvis de aldrig er i billedet samtidig og
+       ligheden er klart bedre end den næstbedste. To samlinger, der er i billedet samtidig,
+       kan ikke blive den samme person.
+
+    groups: som i cluster(), plus "weak" (generelt fingeraftryk eller None) og "hist" (tøjfarver).
+    members: resultatet af cluster(). Returnerer en ny liste af medlemslister.
+    """
+    def pool(idx: list[int]) -> dict:
+        return {"members": list(idx),
+                "frames": set().union(*(groups[k]["frames"] for k in idx)),
+                "weak": [groups[k]["weak"] for k in idx if groups[k].get("weak") is not None],
+                "hist": [groups[k]["hist"] for k in idx if groups[k].get("hist") is not None]}
+
+    strong = [pool(m) for m in members if any(groups[k]["desc"] is not None for k in m)]
+    loose = [m for m in members if not any(groups[k]["desc"] is not None for k in m)]
+    if not loose:
+        return members
+    # 1. Saml de løse spor indbyrdes.
+    sub = [{"frames": pool(m)["frames"], "shots": set(), "desc": descriptor(pool(m)["weak"])} for m in loose]
+    weak = [pool([k for i in mem for k in loose[i]]) for mem in cluster(sub, threshold)]
+
+    def score(w: dict, s: dict) -> Optional[float]:
+        # Samtidig i billedet: ikke samme person. Et par billeder omkring et klipskift tolereres.
+        if len(w["frames"] & s["frames"]) > max(2, 0.02 * min(len(w["frames"]), len(s["frames"]))):
+            return None
+        parts = []
+        if w["weak"] and s["weak"]:
+            parts.append(float(np.mean([a @ b for a in w["weak"] for b in s["weak"]])))
+        if w["hist"] and s["hist"]:
+            parts.append(_hist_sim(np.mean(w["hist"], axis=0), np.mean(s["hist"], axis=0)))
+        return float(np.mean(parts)) if parts else None
+
+    # 2. Grådig tildeling: det sikreste valg først, og genberegn efter hver tildeling,
+    #    fordi personen nu fylder flere billeder.
+    open_ = list(range(len(weak)))
+    while open_ and strong:
+        best = None
+        for wi in open_:
+            sc = sorted(((score(weak[wi], s), si) for si, s in enumerate(strong)),
+                        key=lambda x: 1e9 if x[0] is None else -x[0])
+            if sc[0][0] is None or sc[0][0] < min_score:
+                continue
+            runner = sc[1][0] if len(sc) > 1 and sc[1][0] is not None else -1.0
+            if sc[0][0] - runner < margin:
+                continue
+            key = (sc[0][0] - runner, len(weak[wi]["frames"]))
+            if best is None or key > best[0]:
+                best = (key, wi, sc[0][1])
+        if best is None:
+            break
+        _, wi, si = best
+        s, w = strong[si], weak[wi]
+        s["members"] += w["members"]
+        s["frames"] |= w["frames"]
+        s["weak"] += w["weak"]
+        s["hist"] += w["hist"]
+        open_.remove(wi)
+    return [s["members"] for s in strong] + [weak[wi]["members"] for wi in open_]

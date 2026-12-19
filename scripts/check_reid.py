@@ -70,7 +70,8 @@ def main() -> int:
     m = paths.ensure_models()
     fid = m.get(paths.FACE_ID_MODEL)
     print("Ansigtsgenkendelse:", fid or "generel (SFace mangler)")
-    kw = dict(embed_model=m["mobilenet_v3_large.tflite"], face_id_model=fid)
+    kw = dict(embed_model=m["mobilenet_v3_large.tflite"], face_id_model=fid,
+              face_check_model=m.get("blaze_face_short_range.tflite"))
     shots = make_interview(sys.argv[1], "/tmp/interview_test.mp4")
     a = analyze_video(Path("/tmp/interview_test.mp4"), m["pose_landmarker_full.task"], m["face_landmarker.task"], **kw)
     dom = {"K": [], "M": []}

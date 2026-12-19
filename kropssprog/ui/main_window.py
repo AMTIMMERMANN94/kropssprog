@@ -94,7 +94,8 @@ class AnalysisWorker(QObject):
                                   target_fps=self.fps, cancel=self.cancel, progress=self._report,
                                   embed_model=models["mobilenet_v3_large.tflite"],
                                   face_id_model=models.get(paths.FACE_ID_MODEL),
-                                  expr_model=models.get("enet_b0_8_best_vgaf.onnx"))
+                                  expr_model=models.get("enet_b0_8_best_vgaf.onnx"),
+                                  face_check_model=models.get("blaze_face_short_range.tflite"))
                 a.meta["titel"] = title or video.name
                 a.meta["kilde"] = self.source
             audio = None

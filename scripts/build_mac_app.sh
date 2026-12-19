@@ -7,7 +7,8 @@ python3 -m pip install -r requirements.txt pyinstaller
 mkdir -p .modeller
 for u in pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task \
          face_landmarker/face_landmarker/float16/latest/face_landmarker.task \
-         image_embedder/mobilenet_v3_large/float32/latest/mobilenet_v3_large.tflite; do
+         image_embedder/mobilenet_v3_large/float32/latest/mobilenet_v3_large.tflite \
+         face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite; do
   f=".modeller/$(basename "$u")"
   [ -s "$f" ] || curl -sSfL -o "$f" "https://storage.googleapis.com/mediapipe-models/$u"
 done

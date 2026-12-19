@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import cv2
 import numpy as np
 
 import mediapipe as mp
@@ -73,6 +74,7 @@ class Detection:
     bbox: np.ndarray
     pose: Optional[PoseObs] = None
     face: Optional[FaceObs] = None
+    face_check: Optional[float] = None   # kun ansigt uden skelet: ansigtsdetektorens sikkerhed (0-1)
 
     def head_box(self) -> np.ndarray:
         """Hovedets boks: bruges til tracking, fordi den er mere stabil end hele kroppen."""
@@ -123,7 +125,8 @@ def _bbox(pts: np.ndarray) -> np.ndarray:
 
 
 class FrameAnalyzer:
-    def __init__(self, pose_model: Path, face_model: Path, max_people: int = 6):
+    def __init__(self, pose_model: Path, face_model: Path, max_people: int = 6,
+                 face_check_model: Optional[Path] = None):
         self.pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(pose_model)),
             running_mode=vision.RunningMode.VIDEO,
@@ -142,9 +145,29 @@ class FrameAnalyzer:
             min_tracking_confidence=0.5,
         ))
 
+        # Ansigter uden skelet kontrolleres med en separat ansigtsdetektor: ansigtsnettet kan
+        # "se" et ansigt i fx en reol i baggrunden og blive ved med at følge det.
+        self.checker = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
+            base_options=BaseOptions(model_asset_path=str(face_check_model)),
+            min_detection_confidence=0.2)) if face_check_model else None
+
     def close(self) -> None:
         self.pose.close()
         self.face.close()
+        if self.checker is not None:
+            self.checker.close()
+
+    def _check_face(self, rgb: np.ndarray, box: np.ndarray) -> float:
+        h, w = rgb.shape[:2]
+        cx, cy = (box[0] + box[2]) / 2 * w, (box[1] + box[3]) / 2 * h
+        half = max((box[2] - box[0]) * w, (box[3] - box[1]) * h)
+        x0, y0 = int(max(0, cx - half)), int(max(0, cy - half))
+        x1, y1 = int(min(w, cx + half)), int(min(h, cy + half))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return 0.0
+        crop = cv2.resize(rgb[y0:y1, x0:x1], (192, 192), interpolation=cv2.INTER_LINEAR)
+        r = self.checker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(crop)))
+        return max((d.categories[0].score for d in r.detections), default=0.0)
 
     def __call__(self, rgb: np.ndarray, timestamp_ms: int) -> list[Detection]:
         h, w = rgb.shape[:2]
@@ -159,6 +182,8 @@ class FrameAnalyzer:
             world = np.array([[p.x, p.y, p.z] for p in pres.pose_world_landmarks[i]], dtype=np.float32)
             vis = lm[:, 3] > 0.3
             pts = lm[vis] if vis.sum() >= 4 else lm
+            if not plausible_pose(lm):
+                continue
             poses.append(PoseObs(lm=lm, world=world, bbox=np.clip(_bbox(pts), 0, 1)))
 
         faces: list[FaceObs] = []
@@ -217,4 +242,69 @@ class FrameAnalyzer:
                 bb = np.array([f.bbox[0] - fw * 0.3, f.bbox[1] - fh * 0.2,
                                f.bbox[2] + fw * 0.3, f.bbox[3] + fh * 0.4], dtype=np.float32)
                 dets.append(Detection(bbox=np.clip(bb, 0, 1), face=f))
+        dets = dedupe(dets)
+        if self.checker is not None:
+            for d in dets:
+                if d.pose is None and d.face is not None:
+                    d.face_check = self._check_face(rgb, d.face.bbox)
         return dets
+
+
+def plausible_pose(lm: np.ndarray) -> bool:
+    """Afviser skeletter, der ikke kan være en (siddende eller stående) person: hovedet ligger
+    et godt stykke under skuldrene. Sker i uskarpe billeder under kamerabevægelser, hvor
+    skelet-modellen "ser" en person i en mørk flade."""
+    head_y = float(np.mean(lm[:11, 1]))
+    shoulder_y = float(np.mean(lm[[11, 12], 1]))
+    shoulder_w = float(abs(lm[11, 0] - lm[12, 0]))
+    return head_y <= shoulder_y + max(0.5 * shoulder_w, 0.02)
+
+
+def same_head(a: np.ndarray, b: np.ndarray) -> bool:
+    """To hovedbokse dækker det samme hoved: midterne ligger under en halv hovedbredde fra hinanden,
+    eller den mindste boks' midte ligger inde i den største (fx skelettets gæt på hovedet i et
+    nærbillede, hvor kroppen er skåret væk, ved siden af det fundne ansigt)."""
+    ca, cb = (a[:2] + a[2:]) / 2, (b[:2] + b[2:]) / 2
+    size = max(a[2] - a[0], b[2] - b[0], 1e-3)
+    if float(np.linalg.norm(ca - cb)) < 0.5 * size:
+        return True
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    big, c = (a, cb) if area_a >= area_b else (b, ca)
+    return bool(big[0] <= c[0] <= big[2] and big[1] <= c[1] <= big[3])
+
+
+def _quality(d: Detection) -> float:
+    q = 2.0 if d.face is not None else 0.0
+    if d.pose is not None:
+        q += 1.0 + float(np.mean(d.pose.lm[:, 3]))
+    return q
+
+
+def dedupe(dets: list[Detection]) -> list[Detection]:
+    """Samme person fundet to gange i ét billede (to skeletter, eller skelet + løst ansigt) bliver til én.
+
+    Ellers får personen to spor og dermed to numre på samme tid.
+    """
+    if len(dets) < 2:
+        return dets
+    order = sorted(range(len(dets)), key=lambda k: -_quality(dets[k]))
+    kept: list[Detection] = []
+    for k in order:
+        d = dets[k]
+        hb = d.head_box()
+        twin = next((e for e in kept if same_head(e.head_box(), hb)), None)
+        if twin is None:
+            kept.append(d)
+            continue
+        # Behold den bedste måling, men tag ansigt eller skelet med fra dubletten, hvis det mangler.
+        if twin.face is None and d.face is not None:
+            twin.face = d.face
+        elif twin.pose is None and d.pose is not None:
+            twin.pose = d.pose
+        else:
+            continue
+        boxes = [x.bbox for x in (twin.pose, twin.face) if x is not None]
+        twin.bbox = np.array([min(b[0] for b in boxes), min(b[1] for b in boxes),
+                              max(b[2] for b in boxes), max(b[3] for b in boxes)], dtype=np.float32)
+    return kept

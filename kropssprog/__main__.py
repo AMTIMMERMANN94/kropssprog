@@ -43,10 +43,14 @@ def selftest(video: str, whisper: str | None = None) -> int:
     if getattr(sys, "frozen", False) and not models.get("enet_b0_8_best_vgaf.onnx"):
         print("FEJL: ansigtsudtryksmodellen er ikke pakket med i appen")
         return 1
+    if getattr(sys, "frozen", False) and not (paths.bundled_models_dir() / "blaze_face_short_range.tflite").is_file():
+        print("FEJL: ansigtsdetektoren (kontrol af ansigter uden krop) er ikke pakket med i appen")
+        return 1
     a = analyze_video(Path(video), models["pose_landmarker_full.task"], models["face_landmarker.task"],
                       embed_model=models["mobilenet_v3_large.tflite"],
                       face_id_model=models.get(paths.FACE_ID_MODEL),
-                      expr_model=models.get("enet_b0_8_best_vgaf.onnx"))
+                      expr_model=models.get("enet_b0_8_best_vgaf.onnx"),
+                      face_check_model=models.get("blaze_face_short_range.tflite"))
     print("Ansigtsgenkendelse:", "SFace" if models.get(paths.FACE_ID_MODEL) else "generel", flush=True)
     print(f"Personer fundet: {len(a.persons)}", flush=True)
     has_expr = any(np.isfinite(p.expr).any() for p in a.persons.values())
