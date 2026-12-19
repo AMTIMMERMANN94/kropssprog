@@ -18,7 +18,7 @@ from .identity import (GENERIC_SAME, SFACE_DUPLICATE, SFACE_SAME, CutDetector, F
                        attach_weak, cluster, descriptor)
 from .tracker import Tracker
 
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 N_BS = len(BLENDSHAPE_NAMES)
 N_CONTOUR = len(FACE_CONTOUR_IDX)
 
