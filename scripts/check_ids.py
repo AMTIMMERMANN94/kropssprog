@@ -1,6 +1,7 @@
 """Tjekker, at hver person beholder ét nummer gennem et klip (fejlsøgning og CI).
 
 Brug: python scripts/check_ids.py <videofil eller YouTube-link> <ud-mappe> [fps]
+      python scripts/check_ids.py <videofil> <ud-mappe> --data <data.npz>   (tjek en gemt analyse)
 
 Skriver i ud-mappen:
 - rapport.txt: personer, hvornår de er i billedet, klipskift, og billeder hvor to numre
@@ -34,6 +35,19 @@ def _debug_cluster(info, *a, **kw):
 
 
 pipeline.cluster = _debug_cluster
+
+if hasattr(pipeline, "attach_weak"):
+    _attach = pipeline.attach_weak
+
+    def _debug_attach(info, members, *a, **kw):
+        import pickle
+        _debug["attach"] = (info, members, a, kw)
+        if _debug.get("dump"):
+            with open(_debug["dump"], "wb") as f:
+                pickle.dump(_debug["attach"], f)
+        return _attach(info, members, *a, **kw)
+
+    pipeline.attach_weak = _debug_attach
 
 
 def head_box(p, i) -> np.ndarray:
@@ -70,18 +84,25 @@ def segments(mask: np.ndarray, times: np.ndarray, gap: int = 3) -> list[tuple[fl
 
 
 def shot_starts(video: Path, times: np.ndarray) -> list[int]:
-    """Indeks i analysen, hvor et nyt klip begynder (samme detektor som analysen)."""
+    """Indeks i analysen, hvor et nyt klip begynder (samme detektor som analysen). Læser klippet én gang."""
     cap = cv2.VideoCapture(str(video))
+    vfps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    want = {int(round(float(t) * vfps)): i for i, t in enumerate(times)}
     det = CutDetector()
     starts = [0]
-    for i, t in enumerate(times):
-        cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
-        ok, f = cap.read()
-        if not ok:
+    fidx = 0
+    while want:
+        if not cap.grab():
             break
-        f = cv2.resize(f, (320, int(320 * f.shape[0] / f.shape[1])))
-        if det(f) and i > 0:
-            starts.append(i)
+        i = want.pop(fidx, None)
+        if i is not None:
+            ok, f = cap.retrieve()
+            if not ok:
+                break
+            f = cv2.resize(f, (320, int(320 * f.shape[0] / f.shape[1])))
+            if det(f) and i > 0:
+                starts.append(i)
+        fidx += 1
     cap.release()
     return starts
 
@@ -92,20 +113,43 @@ def frame_at(cap, t: float):
     return f if ok else None
 
 
+def load_npz(video: Path, data: Path) -> "pipeline.Analysis":
+    """En analyse gemt af appen (data.npz), uden analyse.json."""
+    with np.load(data, allow_pickle=False) as d:
+        pids = sorted({int(k[1:].split("_")[0]) for k in d.files if k.endswith("_present")})
+        persons = {}
+        for pid in pids:
+            kw = {n: d[f"p{pid}_{n}"] for n in
+                  ("present", "bbox", "has_pose", "pose", "world", "has_face", "blend", "head", "contour")}
+            persons[pid] = pipeline.PersonTrack(pid=pid, **kw)
+        times = d["times"]
+    cap = cv2.VideoCapture(str(video))
+    vfps, n = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
+    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+    return pipeline.Analysis(video_path=str(video), width=w, height=h, video_fps=vfps, duration=n / vfps,
+                             times=times, persons=persons)
+
+
 def main() -> int:
     src, out = sys.argv[1], Path(sys.argv[2])
-    fps = float(sys.argv[3]) if len(sys.argv) > 3 else 25.0
     out.mkdir(parents=True, exist_ok=True)
+    _debug["dump"] = out / "sammenlaegning.pkl"
     if sources.is_url(src):
         video, title = sources.download_video(src, out / "kilde")
         print("Titel:", title)
     else:
         video = Path(src)
-    m = paths.ensure_models()
-    fid = m.get(paths.FACE_ID_MODEL)
-    a = pipeline.analyze_video(video, m["pose_landmarker_full.task"], m["face_landmarker.task"], target_fps=fps,
-                               embed_model=m["mobilenet_v3_large.tflite"], face_id_model=fid,
-                               expr_model=m.get("enet_b0_8_best_vgaf.onnx"))
+    if len(sys.argv) > 4 and sys.argv[3] == "--data":
+        a, fid = load_npz(video, Path(sys.argv[4])), None
+    else:
+        fps = float(sys.argv[3]) if len(sys.argv) > 3 else 25.0
+        m = paths.ensure_models()
+        fid = m.get(paths.FACE_ID_MODEL)
+        a = pipeline.analyze_video(video, m["pose_landmarker_full.task"], m["face_landmarker.task"], target_fps=fps,
+                                   embed_model=m["mobilenet_v3_large.tflite"], face_id_model=fid,
+                                   expr_model=m.get("enet_b0_8_best_vgaf.onnx"))
+        np.save(out / "personer_present.npy", np.array([p.present for p in a.persons.values()]))
     times = a.times
     lines = [f"Klip: {video.name}  {a.duration:.1f} s, analyseret ved {a.analysis_fps:.1f} billeder/s",
              f"Ansigtsgenkendelse: {'SFace' if fid else 'generel'}",

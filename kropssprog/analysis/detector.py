@@ -217,4 +217,54 @@ class FrameAnalyzer:
                 bb = np.array([f.bbox[0] - fw * 0.3, f.bbox[1] - fh * 0.2,
                                f.bbox[2] + fw * 0.3, f.bbox[3] + fh * 0.4], dtype=np.float32)
                 dets.append(Detection(bbox=np.clip(bb, 0, 1), face=f))
+        return dedupe(dets)
+
+
+def same_head(a: np.ndarray, b: np.ndarray) -> bool:
+    """To hovedbokse dækker det samme hoved: midterne ligger under en halv hovedbredde fra hinanden,
+    eller den mindste boks' midte ligger inde i den største (fx skelettets gæt på hovedet i et
+    nærbillede, hvor kroppen er skåret væk, ved siden af det fundne ansigt)."""
+    ca, cb = (a[:2] + a[2:]) / 2, (b[:2] + b[2:]) / 2
+    size = max(a[2] - a[0], b[2] - b[0], 1e-3)
+    if float(np.linalg.norm(ca - cb)) < 0.5 * size:
+        return True
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    big, c = (a, cb) if area_a >= area_b else (b, ca)
+    return bool(big[0] <= c[0] <= big[2] and big[1] <= c[1] <= big[3])
+
+
+def _quality(d: Detection) -> float:
+    q = 2.0 if d.face is not None else 0.0
+    if d.pose is not None:
+        q += 1.0 + float(np.mean(d.pose.lm[:, 3]))
+    return q
+
+
+def dedupe(dets: list[Detection]) -> list[Detection]:
+    """Samme person fundet to gange i ét billede (to skeletter, eller skelet + løst ansigt) bliver til én.
+
+    Ellers får personen to spor og dermed to numre på samme tid.
+    """
+    if len(dets) < 2:
         return dets
+    order = sorted(range(len(dets)), key=lambda k: -_quality(dets[k]))
+    kept: list[Detection] = []
+    for k in order:
+        d = dets[k]
+        hb = d.head_box()
+        twin = next((e for e in kept if same_head(e.head_box(), hb)), None)
+        if twin is None:
+            kept.append(d)
+            continue
+        # Behold den bedste måling, men tag ansigt eller skelet med fra dubletten, hvis det mangler.
+        if twin.face is None and d.face is not None:
+            twin.face = d.face
+        elif twin.pose is None and d.pose is not None:
+            twin.pose = d.pose
+        else:
+            continue
+        boxes = [x.bbox for x in (twin.pose, twin.face) if x is not None]
+        twin.bbox = np.array([min(b[0] for b in boxes), min(b[1] for b in boxes),
+                              max(b[2] for b in boxes), max(b[3] for b in boxes)], dtype=np.float32)
+    return kept

@@ -157,3 +157,77 @@ def cluster(groups: list[dict], threshold: float = SAME_PERSON,
         a["shots"] |= b["shots"]
         a["descs"] += b["descs"]
     return [c["members"] for c in clusters]
+
+
+def _hist_sim(a: np.ndarray, b: np.ndarray) -> float:
+    return 1.0 - 0.5 * float(np.abs(a - b).sum())
+
+
+def attach_weak(groups: list[dict], members: list[list[int]], threshold: float = GENERIC_SAME,
+                min_score: float = 0.5, margin: float = 0.05) -> list[list[int]]:
+    """Knytter personer uden ansigtsfingeraftryk til de genkendte personer.
+
+    Typisk totalbilleder, hvor ansigterne er for små eller set fra siden til ansigtsgenkendelse.
+    Uden dette får hver person et nyt nummer i hvert totalbillede.
+
+    1. Sporene uden ansigtsfingeraftryk samles først indbyrdes på det generelle fingeraftryk
+       (fx "personen til venstre i totalbillederne" på tværs af alle totalbilleder).
+    2. Hver samling knyttes til den genkendte person, den ligner mest på hoved (generelt
+       fingeraftryk) og tøj (farver under hovedet), hvis de aldrig er i billedet samtidig og
+       ligheden er klart bedre end den næstbedste. To samlinger, der er i billedet samtidig,
+       kan ikke blive den samme person.
+
+    groups: som i cluster(), plus "weak" (generelt fingeraftryk eller None) og "hist" (tøjfarver).
+    members: resultatet af cluster(). Returnerer en ny liste af medlemslister.
+    """
+    def pool(idx: list[int]) -> dict:
+        return {"members": list(idx),
+                "frames": set().union(*(groups[k]["frames"] for k in idx)),
+                "weak": [groups[k]["weak"] for k in idx if groups[k].get("weak") is not None],
+                "hist": [groups[k]["hist"] for k in idx if groups[k].get("hist") is not None]}
+
+    strong = [pool(m) for m in members if any(groups[k]["desc"] is not None for k in m)]
+    loose = [m for m in members if not any(groups[k]["desc"] is not None for k in m)]
+    if not loose:
+        return members
+    # 1. Saml de løse spor indbyrdes.
+    sub = [{"frames": pool(m)["frames"], "shots": set(), "desc": descriptor(pool(m)["weak"])} for m in loose]
+    weak = [pool([k for i in mem for k in loose[i]]) for mem in cluster(sub, threshold)]
+
+    def score(w: dict, s: dict) -> Optional[float]:
+        # Samtidig i billedet: ikke samme person. Et par billeder omkring et klipskift tolereres.
+        if len(w["frames"] & s["frames"]) > max(2, 0.02 * min(len(w["frames"]), len(s["frames"]))):
+            return None
+        parts = []
+        if w["weak"] and s["weak"]:
+            parts.append(float(np.mean([a @ b for a in w["weak"] for b in s["weak"]])))
+        if w["hist"] and s["hist"]:
+            parts.append(_hist_sim(np.mean(w["hist"], axis=0), np.mean(s["hist"], axis=0)))
+        return float(np.mean(parts)) if parts else None
+
+    # 2. Grådig tildeling: det sikreste valg først, og genberegn efter hver tildeling,
+    #    fordi personen nu fylder flere billeder.
+    open_ = list(range(len(weak)))
+    while open_ and strong:
+        best = None
+        for wi in open_:
+            sc = sorted(((score(weak[wi], s), si) for si, s in enumerate(strong)),
+                        key=lambda x: 1e9 if x[0] is None else -x[0])
+            if sc[0][0] is None or sc[0][0] < min_score:
+                continue
+            runner = sc[1][0] if len(sc) > 1 and sc[1][0] is not None else -1.0
+            if sc[0][0] - runner < margin:
+                continue
+            key = (sc[0][0] - runner, len(weak[wi]["frames"]))
+            if best is None or key > best[0]:
+                best = (key, wi, sc[0][1])
+        if best is None:
+            break
+        _, wi, si = best
+        s, w = strong[si], weak[wi]
+        s["members"] += w["members"]
+        s["frames"] |= w["frames"]
+        s["weak"] += w["weak"]
+        s["hist"] += w["hist"]
+        open_.remove(wi)
+    return [s["members"] for s in strong] + [weak[wi]["members"] for wi in open_]

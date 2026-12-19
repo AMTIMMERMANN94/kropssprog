@@ -11,10 +11,11 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer
+from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer, same_head
 from .expression import CLASSES as EXPR_CLASSES
 from .expression import ExpressionModel
-from .identity import GENERIC_SAME, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity, cluster, descriptor
+from .identity import (GENERIC_SAME, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity,
+                       attach_weak, cluster, descriptor)
 from .tracker import Tracker
 
 FORMAT_VERSION = 3
@@ -179,6 +180,35 @@ def _merge_tracks(observations: dict, fps: float) -> list[list]:
     return merged
 
 
+def _merge_duplicates(groups: list[list]) -> list[list]:
+    """Samler spor, der kører samtidig på det samme hoved (samme person fundet to gange).
+
+    Sker fx når skelet og ansigt i nogle billeder ikke bliver koblet. Uden dette får
+    personen to numre på samme tid.
+    """
+    heads = [{o[0]: o[2] for o in g} for g in groups]
+    parent = list(range(len(groups)))
+
+    def root(k: int) -> int:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    for i in range(len(groups)):
+        for j in range(i + 1, len(groups)):
+            shared = heads[i].keys() & heads[j].keys()
+            if len(shared) < 3:
+                continue
+            same = sum(same_head(heads[i][f], heads[j][f]) for f in shared)
+            if same >= 0.5 * len(shared):
+                parent[root(j)] = root(i)
+    out: dict[int, list] = {}
+    for k, g in enumerate(groups):
+        out.setdefault(root(k), []).extend(g)
+    return list(out.values())
+
+
 def video_key(path: Path) -> str:
     """Nøgle til at genkende et klip, der allerede er analyseret."""
     st = path.stat()
@@ -219,7 +249,9 @@ def analyze_video(
     expr = ExpressionModel(expr_model) if expr_model and Path(expr_model).is_file() else None
     # Genkendelse: SFace hvis den findes, ellers det generelle fingeraftryk.
     face_id = FaceIdentity(face_id_model) if face_id_model and Path(face_id_model).is_file() else None
-    embedder = FaceEmbedder(embed_model) if (embed_model and face_id is None) else None
+    # Det generelle fingeraftryk bruges også med SFace: til spor, hvor ansigtet aldrig er
+    # stort eller frontalt nok til SFace (fx totalbilleder), så de ikke bliver en ny person.
+    embedder = FaceEmbedder(embed_model) if embed_model else None
     eff_fps = vfps / step
     tracker = Tracker(max_gap_frames=int(round(2.0 * eff_fps)))
     cuts = CutDetector()
@@ -254,15 +286,15 @@ def analyze_video(
                 ids = tracker.update(len(times), heads)
                 for tid, d, hb in zip(ids, dets, heads):
                     obs = observations.setdefault(tid, [])
-                    emb = None
+                    emb = gen = None
                     if len(obs) % embed_every == 0:
                         if face_id is not None:
                             emb = face_id(bgr, d.face)
-                        elif embedder is not None:
+                        if embedder is not None:
                             # Ansigtet når det er fundet, ellers hovedet ud fra skelettet (fx ved bøjet hoved).
-                            emb = embedder(bgr, d.face.bbox) if d.face is not None else embedder(bgr, hb, 1.3)
+                            gen = embedder(bgr, d.face.bbox) if d.face is not None else embedder(bgr, hb, 1.3)
                     ex = expr(rgb, d.face.bbox) if (expr is not None and d.face is not None) else None
-                    obs.append((len(times), d, hb, _appearance(bgr, hb), shot, emb, ex))
+                    obs.append((len(times), d, hb, _appearance(bgr, hb), shot, emb, gen, ex))
                 times.append(t)
                 if progress and total:
                     progress(min(fidx / total, 0.99))
@@ -274,19 +306,28 @@ def analyze_video(
         cap.release()
 
     n = len(times)
-    groups = _merge_tracks(observations, eff_fps)
-    if face_id is not None or embedder is not None:
+    groups = _merge_duplicates(_merge_tracks(observations, eff_fps))
+    if face_id is not None:
         # Saml spor (fx fra forskellige klip), der er den samme person.
         info = [{"frames": {o[0] for o in g}, "shots": {o[4] for o in g},
-                 "desc": descriptor([o[5] for o in g if o[5] is not None])} for g in groups]
-        members = (cluster(info, SFACE_SAME, duplicate=SFACE_DUPLICATE) if face_id is not None
-                   else cluster(info, GENERIC_SAME, across_shots_only=True))
+                 "desc": descriptor([o[5] for o in g if o[5] is not None]),
+                 "weak": descriptor([o[6] for o in g if o[6] is not None]),
+                 "hist": np.mean([o[3] for o in g], axis=0)} for g in groups]
+        members = cluster(info, SFACE_SAME, duplicate=SFACE_DUPLICATE)
+        members = attach_weak(info, members, GENERIC_SAME)
+        groups = [[o for k in mem for o in groups[k]] for mem in members]
+    elif embedder is not None:
+        info = [{"frames": {o[0] for o in g}, "shots": {o[4] for o in g},
+                 "desc": descriptor([o[6] for o in g if o[6] is not None])} for g in groups]
+        members = cluster(info, GENERIC_SAME, across_shots_only=True)
         groups = [[o for k in mem for o in groups[k]] for mem in members]
     tracks: dict[int, PersonTrack] = {}
     for gid, obs in enumerate(groups, start=1):
         p = tracks[gid] = PersonTrack.empty(gid, n)
+        # Har personen to målinger i samme billede, bruges den med ansigt.
+        obs = sorted(obs, key=lambda o: (o[0], o[1].face is None, o[1].pose is None))
         for i, d, *rest in obs:
-            o_ex = rest[-1] if len(rest) >= 5 else None
+            o_ex = rest[-1]
             if p.present[i]:
                 continue
             p.present[i] = True

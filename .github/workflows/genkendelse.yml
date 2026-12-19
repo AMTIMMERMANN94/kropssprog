@@ -21,11 +21,21 @@ jobs:
           python-version: "3.12"
       - name: Installér
         run: python -m pip install -r requirements.txt
-      - name: Interview fra YouTube
+      - name: Tests
+        run: python -m pip install pytest && QT_QPA_PLATFORM=offscreen python -m pytest -q tests
+      - name: Genkendelse på tværs af klipskift (kunstigt interview)
+        timeout-minutes: 15
+        run: |
+          curl -sSfL -o /tmp/testklip.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/head-pose-face-detection-female-and-male.mp4
+          curl -sSfL -o /tmp/gaaende.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/face-demographics-walking-and-pause.mp4
+          PYTHONUNBUFFERED=1 python scripts/check_reid.py /tmp/testklip.mp4 /tmp/gaaende.mp4 2>&1 | grep -v -E "W0000|I0000|INFO:|Sparsity|gl_context|feedback"
+          exit ${PIPESTATUS[0]}
+      - name: Valgfrit klip (YouTube afviser ofte GitHubs maskiner)
+        if: github.event.inputs.klip != ''
         timeout-minutes: 40
         env:
-          KLIP: ${{ github.event.inputs.klip || 'https://www.youtube.com/watch?v=bh7yy1wYBNw' }}
-        run: PYTHONUNBUFFERED=1 python scripts/check_ids.py "$KLIP" ud/youtube 25 2>&1 | grep -v -E "W0000|I0000|INFO:|Sparsity|gl_context|feedback"
+          KLIP: ${{ github.event.inputs.klip }}
+        run: PYTHONUNBUFFERED=1 python scripts/check_ids.py "$KLIP" ud/klip 25
       - name: Fjern videoen fra resultatet
         if: always()
         run: rm -rf ud/*/kilde
