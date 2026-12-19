@@ -23,27 +23,38 @@ import numpy as np
 # Grænser for gennemsnitlig cosinus-lighed mellem to grupper af spor.
 SFACE_SAME = 0.363       # OpenCVs anbefalede grænse for samme person
 SFACE_DUPLICATE = 0.75   # samtidige spor med så høj lighed er samme person fundet to gange
+SFACE_DIFFERENT = 0.2    # under denne lighed er to ansigter med sikkerhed forskellige personer
 GENERIC_SAME = 0.78
 SAME_PERSON = GENERIC_SAME
 
 
 class CutDetector:
-    """Finder klipskift ud fra et pludseligt skift i billedets farvefordeling."""
+    """Finder klipskift: et pludseligt skift i billedets farvefordeling, eller et pludseligt
+    spring i selve billedet (fx to nærbilleder med samme baggrund og farver, eller et hurtigt
+    panorerings-skift mellem to personer)."""
 
-    def __init__(self, threshold: float = 0.45):
+    def __init__(self, threshold: float = 0.45, jump: float = 0.12):
         self.threshold = threshold
+        self.jump = jump
         self.prev: Optional[np.ndarray] = None
+        self.prev_gray: Optional[np.ndarray] = None
+        self.recent: list[float] = []
 
     def __call__(self, bgr: np.ndarray) -> bool:
         small = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         hist = cv2.calcHist([hsv], [0, 1, 2], None, [8, 4, 4], [0, 180, 0, 256, 0, 256]).flatten()
         hist /= max(hist.sum(), 1.0)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
         cut = False
         if self.prev is not None:
             dist = 0.5 * float(np.abs(hist - self.prev).sum())   # 0 = ens, 1 = helt forskellige
-            cut = dist > self.threshold
+            pix = float(np.abs(gray - self.prev_gray).mean()) / 255.0
+            calm = float(np.median(self.recent)) if self.recent else 0.0
+            cut = dist > self.threshold or (pix > self.jump and (dist > 0.2 or pix > 4 * calm))
+            self.recent = (self.recent + [pix])[-10:]
         self.prev = hist
+        self.prev_gray = gray
         return cut
 
 

@@ -14,7 +14,7 @@ import numpy as np
 from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer, same_head
 from .expression import CLASSES as EXPR_CLASSES
 from .expression import ExpressionModel
-from .identity import (GENERIC_SAME, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity,
+from .identity import (GENERIC_SAME, SFACE_DIFFERENT, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity,
                        attach_weak, cluster, descriptor)
 from .tracker import Tracker
 
@@ -146,6 +146,14 @@ def _appearance(bgr: np.ndarray, head: np.ndarray) -> np.ndarray:
     return (hist / s).astype(np.float32) if s > 0 else hist.astype(np.float32)
 
 
+def _faces_differ(a: list, b: list) -> bool:
+    """Ansigtsgenkendelsen siger klart, at to spor er forskellige personer (fx et klipskift,
+    der ikke blev opdaget, mellem to nærbilleder)."""
+    da = descriptor([o[5] for o in a[-60:] if len(o) > 5 and o[5] is not None])
+    db = descriptor([o[5] for o in b[:60] if len(o) > 5 and o[5] is not None])
+    return da is not None and db is not None and float(da @ db) < SFACE_DIFFERENT
+
+
 def _merge_tracks(observations: dict, fps: float) -> list[list]:
     """Samler spor, der med stor sandsynlighed er den samme person (fx efter et kort udfald)."""
     tracks = [sorted(obs, key=lambda o: o[0]) for obs in observations.values() if obs]
@@ -169,6 +177,8 @@ def _merge_tracks(observations: dict, fps: float) -> list[list]:
             hist_a = np.mean([o[3] for o in m[-max(1, int(fps)):]], axis=0)
             sim = 1.0 - 0.5 * float(np.abs(hist_a - hist_b).sum())  # 1 = ens farver
             ok = (gap <= 3.0 and dist < 1.5) or (gap <= 20.0 and dist < 3.0 and sim > 0.75)
+            if ok and _faces_differ(m, tr):
+                ok = False
             if ok:
                 score = sim - 0.2 * dist - 0.02 * gap
                 if score > best_score:
@@ -209,6 +219,14 @@ def _merge_duplicates(groups: list[list]) -> list[list]:
     return list(out.values())
 
 
+def _phantom(group: list) -> bool:
+    """Et "ansigt" uden krop, som ansigtsdetektoren ikke kan genfinde (fx mønster i en reol)."""
+    checks = [o[1].face_check for o in group if o[1].face_check is not None]
+    if len(checks) < 0.8 * len(group):
+        return False
+    return float(np.median(checks)) < 0.6
+
+
 def video_key(path: Path) -> str:
     """Nøgle til at genkende et klip, der allerede er analyseret."""
     st = path.stat()
@@ -232,6 +250,7 @@ def analyze_video(
     embed_model: Optional[Path] = None,
     face_id_model: Optional[Path] = None,
     expr_model: Optional[Path] = None,
+    face_check_model: Optional[Path] = None,
 ) -> Analysis:
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
@@ -245,7 +264,8 @@ def analyze_video(
     step = max(1, int(round(vfps / target_fps)))
     scale = min(1.0, max_width / max(width, 1))
 
-    analyzer = FrameAnalyzer(pose_model, face_model)
+    analyzer = FrameAnalyzer(pose_model, face_model,
+                             face_check_model=face_check_model if face_check_model and Path(face_check_model).is_file() else None)
     expr = ExpressionModel(expr_model) if expr_model and Path(expr_model).is_file() else None
     # Genkendelse: SFace hvis den findes, ellers det generelle fingeraftryk.
     face_id = FaceIdentity(face_id_model) if face_id_model and Path(face_id_model).is_file() else None
@@ -307,6 +327,10 @@ def analyze_video(
 
     n = len(times)
     groups = _merge_duplicates(_merge_tracks(observations, eff_fps))
+    # Korte stumper uden ansigtsfingeraftryk er næsten altid støj (fx baggrunden i et klipskift).
+    # De fjernes, før personerne samles, så de ikke klumper sig sammen til en "person".
+    groups = [g for g in groups if len(g) >= min_track_seconds * eff_fps
+              or any(o[5] is not None for o in g)]
     if face_id is not None:
         # Saml spor (fx fra forskellige klip), der er den samme person.
         info = [{"frames": {o[0] for o in g}, "shots": {o[4] for o in g},
@@ -321,6 +345,7 @@ def analyze_video(
                  "desc": descriptor([o[6] for o in g if o[6] is not None])} for g in groups]
         members = cluster(info, GENERIC_SAME, across_shots_only=True)
         groups = [[o for k in mem for o in groups[k]] for mem in members]
+    groups = [g for g in groups if not _phantom(g)]
     tracks: dict[int, PersonTrack] = {}
     for gid, obs in enumerate(groups, start=1):
         p = tracks[gid] = PersonTrack.empty(gid, n)

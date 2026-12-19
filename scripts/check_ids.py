@@ -148,8 +148,9 @@ def main() -> int:
         fid = m.get(paths.FACE_ID_MODEL)
         a = pipeline.analyze_video(video, m["pose_landmarker_full.task"], m["face_landmarker.task"], target_fps=fps,
                                    embed_model=m["mobilenet_v3_large.tflite"], face_id_model=fid,
-                                   expr_model=m.get("enet_b0_8_best_vgaf.onnx"))
-        np.save(out / "personer_present.npy", np.array([p.present for p in a.persons.values()]))
+                                   expr_model=m.get("enet_b0_8_best_vgaf.onnx"),
+                                   face_check_model=m.get("blaze_face_short_range.tflite"))
+        a.save(out / "analyse")   # kan indlæses igen med Analysis.load
     times = a.times
     lines = [f"Klip: {video.name}  {a.duration:.1f} s, analyseret ved {a.analysis_fps:.1f} billeder/s",
              f"Ansigtsgenkendelse: {'SFace' if fid else 'generel'}",

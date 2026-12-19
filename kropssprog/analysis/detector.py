@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import cv2
 import numpy as np
 
 import mediapipe as mp
@@ -73,6 +74,7 @@ class Detection:
     bbox: np.ndarray
     pose: Optional[PoseObs] = None
     face: Optional[FaceObs] = None
+    face_check: Optional[float] = None   # kun ansigt uden skelet: ansigtsdetektorens sikkerhed (0-1)
 
     def head_box(self) -> np.ndarray:
         """Hovedets boks: bruges til tracking, fordi den er mere stabil end hele kroppen."""
@@ -123,7 +125,8 @@ def _bbox(pts: np.ndarray) -> np.ndarray:
 
 
 class FrameAnalyzer:
-    def __init__(self, pose_model: Path, face_model: Path, max_people: int = 6):
+    def __init__(self, pose_model: Path, face_model: Path, max_people: int = 6,
+                 face_check_model: Optional[Path] = None):
         self.pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(pose_model)),
             running_mode=vision.RunningMode.VIDEO,
@@ -142,9 +145,29 @@ class FrameAnalyzer:
             min_tracking_confidence=0.5,
         ))
 
+        # Ansigter uden skelet kontrolleres med en separat ansigtsdetektor: ansigtsnettet kan
+        # "se" et ansigt i fx en reol i baggrunden og blive ved med at følge det.
+        self.checker = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
+            base_options=BaseOptions(model_asset_path=str(face_check_model)),
+            min_detection_confidence=0.2)) if face_check_model else None
+
     def close(self) -> None:
         self.pose.close()
         self.face.close()
+        if self.checker is not None:
+            self.checker.close()
+
+    def _check_face(self, rgb: np.ndarray, box: np.ndarray) -> float:
+        h, w = rgb.shape[:2]
+        cx, cy = (box[0] + box[2]) / 2 * w, (box[1] + box[3]) / 2 * h
+        half = max((box[2] - box[0]) * w, (box[3] - box[1]) * h)
+        x0, y0 = int(max(0, cx - half)), int(max(0, cy - half))
+        x1, y1 = int(min(w, cx + half)), int(min(h, cy + half))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return 0.0
+        crop = cv2.resize(rgb[y0:y1, x0:x1], (192, 192), interpolation=cv2.INTER_LINEAR)
+        r = self.checker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(crop)))
+        return max((d.categories[0].score for d in r.detections), default=0.0)
 
     def __call__(self, rgb: np.ndarray, timestamp_ms: int) -> list[Detection]:
         h, w = rgb.shape[:2]
@@ -217,7 +240,12 @@ class FrameAnalyzer:
                 bb = np.array([f.bbox[0] - fw * 0.3, f.bbox[1] - fh * 0.2,
                                f.bbox[2] + fw * 0.3, f.bbox[3] + fh * 0.4], dtype=np.float32)
                 dets.append(Detection(bbox=np.clip(bb, 0, 1), face=f))
-        return dedupe(dets)
+        dets = dedupe(dets)
+        if self.checker is not None:
+            for d in dets:
+                if d.pose is None and d.face is not None:
+                    d.face_check = self._check_face(rgb, d.face.bbox)
+        return dets
 
 
 def same_head(a: np.ndarray, b: np.ndarray) -> bool:
