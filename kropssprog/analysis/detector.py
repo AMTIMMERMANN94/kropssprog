@@ -182,6 +182,8 @@ class FrameAnalyzer:
             world = np.array([[p.x, p.y, p.z] for p in pres.pose_world_landmarks[i]], dtype=np.float32)
             vis = lm[:, 3] > 0.3
             pts = lm[vis] if vis.sum() >= 4 else lm
+            if not plausible_pose(lm):
+                continue
             poses.append(PoseObs(lm=lm, world=world, bbox=np.clip(_bbox(pts), 0, 1)))
 
         faces: list[FaceObs] = []
@@ -246,6 +248,16 @@ class FrameAnalyzer:
                 if d.pose is None and d.face is not None:
                     d.face_check = self._check_face(rgb, d.face.bbox)
         return dets
+
+
+def plausible_pose(lm: np.ndarray) -> bool:
+    """Afviser skeletter, der ikke kan være en (siddende eller stående) person: hovedet ligger
+    et godt stykke under skuldrene. Sker i uskarpe billeder under kamerabevægelser, hvor
+    skelet-modellen "ser" en person i en mørk flade."""
+    head_y = float(np.mean(lm[:11, 1]))
+    shoulder_y = float(np.mean(lm[[11, 12], 1]))
+    shoulder_w = float(abs(lm[11, 0] - lm[12, 0]))
+    return head_y <= shoulder_y + max(0.5 * shoulder_w, 0.02)
 
 
 def same_head(a: np.ndarray, b: np.ndarray) -> bool:

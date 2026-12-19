@@ -68,6 +68,14 @@ def same_spot(a: np.ndarray, b: np.ndarray) -> bool:
     return float(np.linalg.norm(ca - cb)) < 0.5 * size
 
 
+def box_iou(a: np.ndarray, b: np.ndarray) -> float:
+    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
+    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return float(inter / ua) if ua > 0 else 0.0
+
+
 def segments(mask: np.ndarray, times: np.ndarray, gap: int = 3) -> list[tuple[float, float]]:
     idx = np.flatnonzero(mask)
     out = []
@@ -168,11 +176,12 @@ def main() -> int:
         hit = False
         for x in range(len(here)):
             for y in range(x + 1, len(here)):
-                if same_spot(head_box(a.persons[here[x]], i), head_box(a.persons[here[y]], i)):
+                px, py = a.persons[here[x]], a.persons[here[y]]
+                if same_spot(head_box(px, i), head_box(py, i)) or box_iou(px.bbox[i], py.bbox[i]) > 0.5:
                     dup_pairs[(here[x], here[y])] += 1
                     hit = True
         dup_frames += hit
-    lines += ["", f"Billeder med to numre på samme person: {dup_frames} af {len(times)}",
+    lines += ["", f"Billeder med to numre på samme person (samme hoved eller næsten samme boks): {dup_frames} af {len(times)}",
               f"  par: {dict(dup_pairs)}"]
 
     starts = shot_starts(video, times)

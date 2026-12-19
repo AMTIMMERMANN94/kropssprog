@@ -11,7 +11,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, FrameAnalyzer, same_head
+from .detector import BLENDSHAPE_NAMES, FACE_CONTOUR_IDX, Detection, FrameAnalyzer, PoseObs, same_head
 from .expression import CLASSES as EXPR_CLASSES
 from .expression import ExpressionModel
 from .identity import (GENERIC_SAME, SFACE_DIFFERENT, SFACE_DUPLICATE, SFACE_SAME, CutDetector, FaceEmbedder, FaceIdentity,
@@ -227,6 +227,50 @@ def _phantom(group: list) -> bool:
     return float(np.median(checks)) < 0.6
 
 
+def _box_iou(a: np.ndarray, b: np.ndarray) -> float:
+    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
+    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return float(inter / ua) if ua > 0 else 0.0
+
+
+def _head_of(p: PersonTrack, i: int) -> np.ndarray:
+    pose = PoseObs(lm=p.pose[i], world=p.world[i], bbox=p.bbox[i]) if p.has_pose[i] else None
+    return Detection(bbox=p.bbox[i], pose=pose).head_box()
+
+
+def _drop_faceless_overlaps(people: list[PersonTrack]) -> None:
+    """En krop uden ansigt, der i samme billede dækker en anden persons ansigt, er næsten altid
+    en fejlmåling (fx uskarpt billede under en kamerabevægelse). Den fjernes i det billede, så
+    personen ikke får to numre på én gang."""
+    if len(people) < 2:
+        return
+    n = len(people[0].present)
+    for i in range(n):
+        here = [p for p in people if p.present[i]]
+        if len(here) < 2:
+            continue
+        for p in here:
+            if p.has_face[i]:
+                continue
+            b = p.bbox[i]
+            for q in here:
+                if q is p or not q.has_face[i]:
+                    continue
+                c = q.contour[i]
+                face = np.array([np.nanmin(c[:, 0]), np.nanmin(c[:, 1]), np.nanmax(c[:, 0]), np.nanmax(c[:, 1])],
+                                np.float32)
+                # Ikke bare "i nærheden": en person set bagfra i forgrunden må gerne dække den andens
+                # ansigt. Kun samme hoved eller næsten samme boks tæller som fejlmåling.
+                if same_head(_head_of(p, i), face) or _box_iou(b, q.bbox[i]) > 0.5:
+                    p.present[i] = False
+                    p.has_pose[i] = False
+                    for arr in (p.bbox, p.pose, p.world, p.blend, p.head, p.contour, p.expr):
+                        arr[i] = np.nan
+                    break
+
+
 def video_key(path: Path) -> str:
     """Nøgle til at genkende et klip, der allerede er analyseret."""
     st = path.stat()
@@ -368,6 +412,8 @@ def analyze_video(
                 p.contour[i] = d.face.contour
             if o_ex is not None:
                 p.expr[i] = o_ex
+
+    _drop_faceless_overlaps(list(tracks.values()))
 
     # Fjern korte spor (støj) og nummerér personerne i den rækkefølge, de dukker op.
     keep = [p for p in tracks.values() if p.present.sum() >= min_track_seconds * eff_fps]

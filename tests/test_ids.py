@@ -89,3 +89,28 @@ def test_unclear_wide_shot_gets_its_own_number():
     # To genkendte personer er lige gode bud: ingen tildeling.
     out = attach_weak(groups, [[0], [1], [2]])
     assert [2] in out
+
+
+def test_faceless_body_on_top_of_another_face_is_removed():
+    from kropssprog.analysis.pipeline import PersonTrack, _drop_faceless_overlaps
+    a, b = PersonTrack.empty(1, 3), PersonTrack.empty(2, 3)
+    a.present[:] = True
+    a.has_face[:] = True
+    a.bbox[:] = [0.3, 0.1, 0.7, 0.9]
+    a.contour[:, ::2] = [0.45, 0.15]
+    a.contour[:, 1::2] = [0.55, 0.35]
+    b.present[:] = True
+    b.bbox[:] = [0.25, 0.05, 0.75, 0.95]     # uskarp krop uden ansigt oven på person 1
+    b.bbox[2] = [0.8, 0.1, 0.95, 0.9]        # i sidste billede står den et andet sted
+    _drop_faceless_overlaps([a, b])
+    assert a.present.all()
+    assert list(b.present) == [False, False, True]
+
+
+def test_upside_down_skeleton_is_rejected():
+    from kropssprog.analysis.detector import plausible_pose
+    good = _pose((0.5, 0.2)).lm
+    assert plausible_pose(good)
+    bad = good.copy()
+    bad[:11, 1] += 0.5      # hovedet langt under skuldrene
+    assert not plausible_pose(bad)
